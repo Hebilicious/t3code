@@ -3589,6 +3589,10 @@ export const layer: Layer.Layer<
         providerTurnOrdinal: nextProviderTurnOrdinal(projection, providerThread.id, attempt.id),
         resume: manualResume && unsentResumeMessage === undefined,
         nativeThreadHasTurns:
+          // A session imported from Claude Code or Codex (agent-session import)
+          // already holds its history natively, so it is resumed, not created.
+          (projection.thread.historyOrigin === "v1_import" &&
+            runningProviderThread.nativeThreadRef !== null) ||
           acceptedAttempts.some(
             (source) =>
               source.nativeThreadId !== undefined &&
