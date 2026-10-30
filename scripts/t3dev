@@ -1,0 +1,66 @@
+#!/bin/sh
+# Run T3 Code from this checkout, shared on the tailnet at port 5733. State
+# lives in ~/.t3/userdata.
+# Link it onto PATH: ln -sf "$PWD/scripts/t3dev" ~/.local/bin/t3dev
+#
+#   t3dev         build the web app once, then run the server, which serves it.
+#                 No dev server or watcher: restart T3 to pick up a change.
+#   t3dev --dev   the dev stack (Vite; the server restarts on every file
+#                 change), for working on T3 itself. Several GiB more memory.
+#                 Extra arguments reach the dev runner: `t3dev --dev --browser`.
+set -e
+
+# The checkout this script lives in, also when it is reached through a link.
+REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+cd "$REPO"
+
+# An inherited PROTO_<TOOL>_VERSION outranks the checkout's .prototools.
+unset PROTO_NODE_VERSION
+unset PROTO_PNPM_VERSION
+
+# Agent commands run as non-interactive bash, which reads BASH_ENV and no rc
+# file; a ~/.bash_env that activates proto gives them their repo's toolchain.
+if [ -f "$HOME/.bash_env" ]; then
+  export BASH_ENV="$HOME/.bash_env"
+fi
+
+# The dev runner spawns `vp`, which must match the checkout's vite-plus. Expose
+# only that one binary, not all of node_modules/.bin, to the processes below.
+VP_DIR="$REPO/node_modules/.t3dev-bin"
+mkdir -p "$VP_DIR"
+ln -sf ../.bin/vp "$VP_DIR/vp"
+export PATH="$VP_DIR:$PATH"
+
+# The checkout's pinned node, resolved with a clean env (under an AI agent
+# proto prints NDJSON). Without proto, the node on PATH.
+NODE="$(env -i HOME="$HOME" PATH="$PATH" PROTO_HOME="${PROTO_HOME:-$HOME/.proto}" proto bin node 2>/dev/null)" || NODE=node
+# vp starts the server with `node` from PATH, which otherwise is whatever node
+# the caller's directory activated.
+if [ "$NODE" != node ]; then
+  export PATH="$(dirname "$NODE"):$PATH"
+fi
+
+# The web server otherwise adds a project for its own cwd, apps/server, with an
+# empty "New thread" in it on every start.
+export T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=0
+
+if [ "${1:-}" = --dev ]; then
+  shift
+  # .env.schema holds the dev login token, encrypted with varlock.
+  if [ -f .env.schema ] && command -v varlock >/dev/null; then
+    exec varlock run --path "$REPO" -- "$NODE" scripts/dev-runner.ts dev --share --home-dir "$HOME/.t3" "$@"
+  fi
+  exec "$NODE" scripts/dev-runner.ts dev --share --home-dir "$HOME/.t3" "$@"
+fi
+
+# The dev runner turns telemetry off for its servers; this server runs without it.
+export T3CODE_TELEMETRY_ENABLED=false
+
+(cd apps/web && vp build)
+# The server serves apps/web/dist on http://localhost:5733, the address the dev
+# server had (browsers keep saved environments per address), and shares itself
+# on the tailnet at the same port.
+exec "$NODE" apps/server/src/bin.ts start \
+  --mode web --no-browser \
+  --base-dir "$HOME/.t3" --port 5733 \
+  --tailscale-serve --tailscale-serve-port 5733
