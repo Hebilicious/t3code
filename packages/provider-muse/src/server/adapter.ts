@@ -25,7 +25,11 @@ import {
 } from "@t3tools/contracts";
 import type { MuseSettings } from "../settings.ts";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
-import { trackAgentProcess, AgentScope } from "@t3tools/shared/AgentScope";
+import {
+  trackAgentProcess,
+  AgentScope,
+  withAgentResourceAttributes,
+} from "@t3tools/shared/AgentScope";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import { formatDuration } from "@t3tools/shared/orchestrationTiming";
 import * as Cause from "effect/Cause";
@@ -1717,8 +1721,13 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         const mcpSession = yield* mcpSessions.read(input.threadId);
         const environment = McpProviderSession.withAgentDeviceEnvironment(
           {
-            ...options.environment,
-            ...ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy),
+            ...withAgentResourceAttributes(
+              {
+                ...options.environment,
+                ...ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy),
+              },
+              input.resourceIdentity,
+            ),
             // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
             T3CODE_THREAD_ID: input.threadId,
           },

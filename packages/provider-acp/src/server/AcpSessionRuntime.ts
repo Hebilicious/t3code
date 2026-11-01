@@ -32,8 +32,10 @@ import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import {
   trackAgentProcess,
   AgentScope,
+  AgentScopeResourceIdentity,
   AgentScopeThreadId,
   RAISE_OOM_SCORE_LINE,
+  withAgentResourceAttributes,
 } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
@@ -1489,11 +1491,22 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           ...wrapCommandForLinuxCgroup(linuxCgroupLease, containedTargetCommand, spawnCommand.args),
           shell: false,
         };
+  const extendEnv = spawnExtendsEnv(options.spawn);
+  const resourceIdentity = yield* AgentScopeResourceIdentity;
+  const agentEnvironment =
+    resourceIdentity === undefined
+      ? options.spawn.env
+      : withAgentResourceAttributes(
+          options.spawn.env ?? {},
+          resourceIdentity,
+          (extendEnv ? { ...process.env, ...options.spawn.env } : options.spawn.env)
+            ?.OTEL_RESOURCE_ATTRIBUTES,
+        );
   const spawnEnvironment =
     linuxCgroupLease === undefined
-      ? options.spawn.env
+      ? agentEnvironment
       : {
-          ...options.spawn.env,
+          ...agentEnvironment,
           ELECTRON_RUN_AS_NODE: "1",
           T3_ACP_CGROUP_WRAPPER: "1",
         };
@@ -1502,7 +1515,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       ChildProcess.make(containedSpawnCommand.command, containedSpawnCommand.args, {
         ...(options.spawn.cwd ? { cwd: options.spawn.cwd } : {}),
         ...(spawnEnvironment ? { env: spawnEnvironment } : {}),
-        extendEnv: spawnExtendsEnv(options.spawn),
+        extendEnv,
         // Windows `detached` gives the child its own console, which breaks stdio pipes through
         // `.cmd` shims; taskkill /T cleans up the tree there without it.
         ...(options.ownDetachedProcessGroup === undefined

@@ -37,7 +37,12 @@ import { isWindowsCommandNotFound } from "@t3tools/provider-core/server/snapshot
 import * as OpenCodeServerLedger from "./OpenCodeServerLedger.ts";
 import { collectStreamAsString } from "@t3tools/provider-core/server/snapshotProbe";
 import * as NetService from "@t3tools/shared/Net";
-import { trackAgentProcess, AgentScope } from "@t3tools/shared/AgentScope";
+import {
+  trackAgentProcess,
+  AgentScope,
+  type AgentResourceIdentity,
+  withAgentResourceAttributes,
+} from "@t3tools/shared/AgentScope";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
@@ -341,6 +346,7 @@ export class OpenCodeRuntime extends Context.Service<
       readonly directory: string;
       readonly serverPassword?: string;
       readonly environment?: NodeJS.ProcessEnv;
+      readonly resourceIdentity?: AgentResourceIdentity | undefined;
       readonly port?: number;
       readonly hostname?: string;
       readonly timeoutMs?: number;
@@ -352,6 +358,7 @@ export class OpenCodeRuntime extends Context.Service<
       readonly serverUrl?: string | null;
       readonly serverPassword?: string;
       readonly environment?: NodeJS.ProcessEnv;
+      readonly resourceIdentity?: AgentResourceIdentity | undefined;
       readonly port?: number;
       readonly hostname?: string;
       readonly timeoutMs?: number;
@@ -676,7 +683,11 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
           detached: hostPlatform !== "win32",
           shell: spawnCommand.shell,
           env: {
-            ...input.environment,
+            ...withAgentResourceAttributes(
+              input.environment ?? {},
+              input.resourceIdentity,
+              (input.environment ?? process.env).OTEL_RESOURCE_ATTRIBUTES,
+            ),
             OPENCODE_SERVER_PASSWORD: serverPassword,
             // The value is set explicitly (rather than relying on inheritance) because
             // `extendEnv` is false whenever `input.environment` is provided.
@@ -887,6 +898,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
       directory: input.directory,
       ...(input.serverPassword !== undefined ? { serverPassword: input.serverPassword } : {}),
       ...(input.environment !== undefined ? { environment: input.environment } : {}),
+      ...(input.resourceIdentity !== undefined ? { resourceIdentity: input.resourceIdentity } : {}),
       ...(input.port !== undefined ? { port: input.port } : {}),
       ...(input.hostname !== undefined ? { hostname: input.hostname } : {}),
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),

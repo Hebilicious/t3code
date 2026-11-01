@@ -11,7 +11,7 @@ import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
-import { AgentScope } from "@t3tools/shared/AgentScope";
+import { AgentScope, type AgentResourceIdentity } from "@t3tools/shared/AgentScope";
 import type * as CodexClient from "effect-codex-app-server/client";
 import * as Context from "effect/Context";
 import type * as Digest from "effect/crypto/Digest";
@@ -138,6 +138,7 @@ export interface CodexAppServerClientOpenInput {
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
   readonly settings: CodexSettings;
   readonly environment: NodeJS.ProcessEnv;
+  readonly resourceIdentity?: AgentResourceIdentity | undefined;
 }
 
 export interface CodexAppServerClientFactoryShape {

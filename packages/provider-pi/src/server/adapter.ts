@@ -1,7 +1,11 @@
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeUtil from "node:util";
-import { trackAgentProcess, AgentScope } from "@t3tools/shared/AgentScope";
+import {
+  trackAgentProcess,
+  AgentScope,
+  withAgentResourceAttributes,
+} from "@t3tools/shared/AgentScope";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import { commandDescription } from "@t3tools/shared/toolActivity";
 import { readToolOutputImage } from "@t3tools/shared/toolOutput";
@@ -505,8 +509,13 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             launchArgs: resolvedLaunchArgs.args,
             // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
             environment: {
-              ...options.environment,
-              ...ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy),
+              ...withAgentResourceAttributes(
+                {
+                  ...options.environment,
+                  ...ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy),
+                },
+                input.resourceIdentity,
+              ),
               T3CODE_THREAD_ID: input.threadId,
             },
             mcpSession,
