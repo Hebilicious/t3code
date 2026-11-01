@@ -326,18 +326,25 @@ function fakeClaudeCli(script: string): string {
   return cli;
 }
 
-const openFakeCli = (cli: string) =>
+const openFakeCli = (
+  cli: string,
+  extra: Pick<ClaudeAgentSdkQueryOpenInput, "resourceIdentity"> & {
+    readonly env?: NodeJS.ProcessEnv;
+  } = {},
+) =>
   Effect.gen(function* () {
     const runner = yield* ClaudeAgentSdkQueryRunner;
     return yield* runner.open({
       threadId: ThreadId.make("thread-fake-cli"),
       providerSessionId: ProviderSessionId.make("session-fake-cli"),
+      resourceIdentity: extra.resourceIdentity,
       options: {
         sessionId: "native-session-fake-cli",
         model: "claude-sonnet-4-6",
         tools: [],
         permissionMode: "default",
         pathToClaudeCodeExecutable: cli,
+        ...(extra.env === undefined ? {} : { env: extra.env }),
       },
     });
   });
@@ -742,7 +749,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       const cli = fakeClaudeCli(
         [
           'dir=$(dirname "$0")',
-          `printf '%s %s' "$${PortScanner.AGENT_THREAD_ENV}" "$CLAUDE_CODE_TASK_LIST_ID" > "$dir/thread"`,
+          `printf '%s %s %s' "$${PortScanner.AGENT_THREAD_ENV}" "$CLAUDE_CODE_TASK_LIST_ID" "$OTEL_RESOURCE_ATTRIBUTES" > "$dir/thread"`,
           "cat > /dev/null",
         ].join("\n"),
       );
@@ -758,8 +765,18 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
           .once("end", () => resolve(thread));
       });
 
-      const session = yield* openFakeCli(cli);
-      assert.equal(yield* Effect.promise(() => threadRead), "thread-fake-cli thread-fake-cli");
+      const session = yield* openFakeCli(cli, {
+        env: { ...process.env, OTEL_RESOURCE_ATTRIBUTES: "service.namespace=house" },
+        resourceIdentity: {
+          threadId: "thread-fake-cli",
+          projectId: "project-fake-cli",
+          environmentId: "environment-fake-cli",
+        },
+      });
+      assert.equal(
+        yield* Effect.promise(() => threadRead),
+        "thread-fake-cli thread-fake-cli service.namespace=house,t3.thread_id=thread-fake-cli,t3.project_id=project-fake-cli,t3.environment_id=environment-fake-cli",
+      );
       assert.equal(runningAgents, 1);
       yield* session.close;
       yield* Effect.promise(() => agentReleased);
