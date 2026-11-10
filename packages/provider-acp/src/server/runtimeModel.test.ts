@@ -540,6 +540,22 @@ describe("AcpRuntimeModel", () => {
     ).toMatchObject({ kind: "execute", detail: "Ran command" });
   });
 
+  it("reads the agent's reason for a permission request from _meta", () => {
+    const request = {
+      sessionId: "session-1",
+      options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" as const }],
+      toolCall: { toolCallId: "tool-1", kind: "execute" as const, title: "rm -rf build" },
+      _meta: { requiresUser: true, reason: 'Auto review denied tool "bash": deletes user data' },
+    };
+
+    expect(parsePermissionRequest(request)).toMatchObject({
+      reason: 'Auto review denied tool "bash": deletes user data',
+    });
+    expect(parsePermissionRequest({ ...request, _meta: { reason: "" } })).not.toHaveProperty(
+      "reason",
+    );
+  });
+
   it("carries tracked edit kind, locations, content, and rawInput into omitted permission fields", () => {
     const tracked: AcpToolCallState = {
       toolCallId: "tool-1",
