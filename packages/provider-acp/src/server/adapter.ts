@@ -8570,6 +8570,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             requestId,
             requestKind,
             ...(prompt === undefined ? {} : { prompt }),
+            ...(parsed.reason === undefined ? {} : { reason: parsed.reason }),
             ...(approvalOptions === undefined ? {} : { options: approvalOptions }),
           };
           yield* Ref.update(pendingRuntimeRequests, (current) => {

@@ -296,6 +296,22 @@ describe("AcpRuntimeModel", () => {
     ]);
   });
 
+  it("reads the agent's reason for a permission request from _meta", () => {
+    const request = {
+      sessionId: "session-1",
+      options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" as const }],
+      toolCall: { toolCallId: "tool-1", kind: "execute" as const, title: "rm -rf build" },
+      _meta: { requiresUser: true, reason: 'Auto review denied tool "bash": deletes user data' },
+    };
+
+    expect(parsePermissionRequest(request)).toMatchObject({
+      reason: 'Auto review denied tool "bash": deletes user data',
+    });
+    expect(parsePermissionRequest({ ...request, _meta: { reason: "" } })).not.toHaveProperty(
+      "reason",
+    );
+  });
+
   it("keeps permission request parsing compatible with loose extension payloads", () => {
     const request = parsePermissionRequest({
       sessionId: "session-1",
