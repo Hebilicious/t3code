@@ -265,6 +265,22 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
+    // Imported history is finished work, like imported Claude and Codex
+    // transcripts, which arrive settled.
+    yield* threadManagement
+      .dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make(yield* random.uuidV4()),
+        threadId: launchedThreadId,
+      })
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not settle the imported ACP thread", {
+            threadId: launchedThreadId,
+            cause,
+          }),
+        ),
+      );
     return { threadId: launchedThreadId, imported: true } as const;
   }, coordinator.withSessionMutation);
 
