@@ -55,11 +55,25 @@ export type IssueLabel = typeof IssueLabel.Type;
 export const IssueStateCategory = Schema.Literals(["open", "closed"]);
 export type IssueStateCategory = typeof IssueStateCategory.Type;
 
+/** Where in a workflow a state sits, for a tracker that has stages: Linear, Quadratique. */
+export const IssueStateStage = Schema.Literals([
+  "backlog",
+  "unstarted",
+  "started",
+  "completed",
+  "canceled",
+]);
+export type IssueStateStage = typeof IssueStateStage.Type;
+
 export const IssueState = Schema.Struct({
   category: IssueStateCategory,
   name: TrimmedNonEmptyString,
   /** How a closed state ended, where the tracker says: `completed`, or its word for not done. */
   closeReason: Schema.optional(TrimmedNonEmptyString),
+  /** Absent from a tracker with only open and closed, such as a git host. */
+  stage: Schema.optional(IssueStateStage),
+  /** For a started state, how far along the workflow's started states it is: above 0, below 1. */
+  progress: Schema.optional(Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
 });
 export type IssueState = typeof IssueState.Type;
 
@@ -693,6 +707,18 @@ export const IssueTrackerConnection = Schema.Struct({
 });
 export type IssueTrackerConnection = typeof IssueTrackerConnection.Type;
 
+/**
+ * A tracker that runs on the server's machine: the origins its issue links point at, and the scope
+ * each project's folder belongs to, so a client can open those links in the app.
+ */
+export const LocalIssueTrackerConnection = Schema.Struct({
+  tracker: IssueTrackerKind,
+  host: TrimmedNonEmptyString,
+  origins: Schema.Array(TrimmedNonEmptyString),
+  scopes: Schema.Record(ProjectId, TrimmedNonEmptyString),
+});
+export type LocalIssueTrackerConnection = typeof LocalIssueTrackerConnection.Type;
+
 export const IssueTrackerConnectionList = Schema.Struct({
   /** Each standalone tracker's first account. */
   trackers: Schema.Array(IssueTrackerConnection),
@@ -706,6 +732,8 @@ export const IssueTrackerConnectionList = Schema.Struct({
   bindings: Schema.Record(ProjectId, IssueTrackerProjectBinding),
   /** Projects bound with an added account. Absent from older servers. */
   accountBindings: Schema.optional(Schema.Record(ProjectId, IssueTrackerProjectBinding)),
+  /** Trackers on the server's machine with a web app, such as Quadratique. Absent from older servers. */
+  local: Schema.optional(Schema.Array(LocalIssueTrackerConnection)),
 });
 export type IssueTrackerConnectionList = typeof IssueTrackerConnectionList.Type;
 
