@@ -10,6 +10,10 @@ import {
   LINEAR_KIND,
   parseLinearIssueUrl,
 } from "@t3tools/issue-tracker-linear/shared/issueUrl";
+import {
+  QUADRATIQUE_KIND,
+  parseQuadratiqueIssueUrl,
+} from "@t3tools/issue-tracker-quadratique/shared/issueUrl";
 
 import { sourceControlClients } from "./sourceControlClients.ts";
 import type { EnvironmentProject } from "./state/shell.ts";
@@ -70,9 +74,15 @@ function parseStandaloneIssueLink(url: string) {
   }
 }
 
-/** Whether `url` is a standalone tracker's issue link, which only bindings can resolve. */
+/** A local tracker's web app page names its issue as `/issues/<PROJECT>-<n>`, on any origin. */
+const LOCAL_LINK_PATTERN = /\/issues\/[A-Za-z][A-Za-z0-9]*-[1-9]/;
+
+/**
+ * Whether `url` may be a link only the environment's tracker connections resolve: a standalone
+ * tracker's, or a local tracker's web app, whose origin only the server knows.
+ */
 export function isStandaloneIssueLink(url: string): boolean {
-  return parseStandaloneIssueLink(url) !== null;
+  return parseStandaloneIssueLink(url) !== null || LOCAL_LINK_PATTERN.test(url);
 }
 
 const LINEAR_LINK_HINT_PATTERN = new RegExp(
@@ -80,9 +90,53 @@ const LINEAR_LINK_HINT_PATTERN = new RegExp(
   "i",
 );
 
-/** A cheap pre-check, so text without such a link never asks for the bindings. */
+/** A cheap pre-check, so text without such a link never asks for the connections. */
 export function mayContainStandaloneIssueLink(text: string): boolean {
-  return LINEAR_LINK_HINT_PATTERN.test(text);
+  return LINEAR_LINK_HINT_PATTERN.test(text) || LOCAL_LINK_PATTERN.test(text);
+}
+
+/**
+ * A local tracker's link resolves through the project whose folder has the issue's scope, else
+ * any project on that tracker, which serves it read-only.
+ */
+function resolveLocalIssueLink<Project extends LinkProject>(
+  url: string,
+  projects: ReadonlyArray<Project>,
+  trackers: IssueTrackerConnectionList | undefined,
+  preferredProjectId: string | undefined,
+): { readonly project: Project; readonly ref: IssueRef } | null {
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    return null;
+  }
+  for (const local of trackers?.local ?? []) {
+    const link =
+      local.tracker === QUADRATIQUE_KIND
+        ? parseQuadratiqueIssueUrl(parsedUrl, local.origins)
+        : null;
+    if (link === null) continue;
+    const onTracker = projects.filter((project) => local.scopes[project.id] !== undefined);
+    const preferFirst = (candidates: ReadonlyArray<Project>) =>
+      candidates.find((project) => project.id === preferredProjectId) ?? candidates[0];
+    const own = preferFirst(
+      onTracker.filter((project) => local.scopes[project.id]?.toUpperCase() === link.scope),
+    );
+    const lender = own ?? preferFirst(onTracker);
+    if (lender === undefined) return null;
+    return {
+      project: lender,
+      ref: {
+        projectId: lender.id,
+        tracker: local.tracker,
+        host: local.host,
+        scope: link.scope,
+        key: link.key,
+      },
+    };
+  }
+  return null;
 }
 
 /**
@@ -155,11 +209,14 @@ export function resolveIssueLinkTarget<Project extends LinkProject>(input: {
   const authority = linkAuthority(input.url);
   const parsed = parseIssueLink(input.url, authority, input.projects);
   if (parsed === null)
-    return resolveStandaloneIssueLink(
-      input.url,
-      input.projects,
-      input.trackers,
-      input.preferredProjectId,
+    return (
+      resolveStandaloneIssueLink(
+        input.url,
+        input.projects,
+        input.trackers,
+        input.preferredProjectId,
+      ) ??
+      resolveLocalIssueLink(input.url, input.projects, input.trackers, input.preferredProjectId)
     );
   const { definition, link } = parsed;
   const onHost = input.projects.flatMap((project) =>
