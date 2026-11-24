@@ -6,8 +6,10 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import { IssueTrackerKind, SourceControlProviderKind } from "@t3tools/contracts";
 import {
+  isLocalIssueTracker,
   isStandaloneIssueTracker,
   type IssueTrackerApi,
+  type LocalIssueTrackerApi,
   type StandaloneIssueTrackerApi,
 } from "@t3tools/source-control-core/server/IssueTracker";
 
@@ -22,6 +24,8 @@ export class IssueTrackerRegistry extends Context.Service<
     /** The trackers a user connects with a credential of their own, in registration order. */
     readonly standalone: Effect.Effect<ReadonlyArray<StandaloneIssueTrackerApi>>;
     readonly standaloneKinds: ReadonlyArray<IssueTrackerKind>;
+    /** The trackers on this machine that say themselves which projects are theirs. */
+    readonly local: Effect.Effect<ReadonlyArray<LocalIssueTrackerApi>>;
   }
 >()("t3/issue/IssueTrackerRegistry") {}
 
@@ -34,6 +38,7 @@ export function fromTrackers(
     get: (kind) => Effect.succeed(byKind.get(kind) ?? null),
     standalone: Effect.succeed(trackers.filter(isStandaloneIssueTracker)),
     standaloneKinds: trackers.filter(isStandaloneIssueTracker).map((tracker) => tracker.kind),
+    local: Effect.succeed(trackers.filter(isLocalIssueTracker)),
   };
 }
 
@@ -43,10 +48,19 @@ const STANDALONE_TRACKERS = new Map([
   [IssueTrackerKind.make("jira"), () => import("@t3tools/issue-tracker-jira/server/driver")],
 ]);
 
+/** Trackers on this machine, found from a project's folder. Each runs its own command. */
+const LOCAL_TRACKERS = new Map([
+  [
+    IssueTrackerKind.make("quadratique"),
+    () => import("@t3tools/issue-tracker-quadratique/server/driver"),
+  ],
+]);
+
 const make = Effect.gen(function* () {
   const drivers = yield* BuiltInDrivers.SourceControlDrivers;
   const standaloneKinds = [...STANDALONE_TRACKERS.keys()];
-  const trackers = yield* Cache.makeWith(
+  const localKinds = [...LOCAL_TRACKERS.keys()];
+  const standaloneTrackers = yield* Cache.makeWith(
     (kind: IssueTrackerKind) =>
       Effect.promise(STANDALONE_TRACKERS.get(kind)!).pipe(Effect.flatMap((module) => module.make)),
     {
@@ -55,16 +69,28 @@ const make = Effect.gen(function* () {
       timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
     },
   );
+  const localTrackers = yield* Cache.makeWith(
+    (kind: IssueTrackerKind) =>
+      Effect.promise(LOCAL_TRACKERS.get(kind)!).pipe(Effect.flatMap((module) => module.make)),
+    {
+      capacity: Number.POSITIVE_INFINITY,
+      timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+    },
+  );
   return IssueTrackerRegistry.of({
-    get: Effect.fn("IssueTrackerRegistry.get")((kind) =>
-      STANDALONE_TRACKERS.has(kind)
-        ? Cache.get(trackers, kind)
-        : drivers
-            .get(SourceControlProviderKind.make(kind))
-            .pipe(Effect.map((instance) => instance?.issues ?? null)),
-    ),
-    standalone: Effect.forEach(standaloneKinds, (kind) => Cache.get(trackers, kind)),
+    get: Effect.fn("IssueTrackerRegistry.get")(function* (kind) {
+      if (STANDALONE_TRACKERS.has(kind)) {
+        return yield* Cache.get(standaloneTrackers, kind);
+      }
+      if (LOCAL_TRACKERS.has(kind)) {
+        return yield* Cache.get(localTrackers, kind);
+      }
+      const instance = yield* drivers.get(SourceControlProviderKind.make(kind));
+      return instance?.issues ?? null;
+    }),
+    standalone: Effect.forEach(standaloneKinds, (kind) => Cache.get(standaloneTrackers, kind)),
     standaloneKinds,
+    local: Effect.forEach(localKinds, (kind) => Cache.get(localTrackers, kind)),
   });
 });
 
