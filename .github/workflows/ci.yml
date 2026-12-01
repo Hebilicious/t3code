@@ -5,6 +5,10 @@ on:
   push:
     branches:
       - main
+      # This fork's branch and the branch a sync rebases it on, before T3 switches over.
+      - heb
+      - heb-update
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -22,7 +26,7 @@ jobs:
   # open: if the diff cannot be resolved, everything runs.
   changes:
     name: Changes
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       build: ${{ steps.detect.outputs.build }}
@@ -64,7 +68,7 @@ jobs:
       contents: read
       id-token: write
     name: Lint
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -127,7 +131,7 @@ jobs:
     name: Build
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -273,11 +277,17 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    name: Test
+    name: Test ${{ matrix.shard }}
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # On one 4 vCPU runner the suites came within a minute of the timeout; two
+    # runners split the packages by test files (.github/scripts/test-shard.cjs).
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -329,10 +339,12 @@ jobs:
         run: vp run --filter @t3tools/desktop ensure:electron
 
       - name: Test preview artifact validation
+        if: matrix.shard == 1
         run: python3 -B .github/scripts/stage-preview-bundle.test.py
 
       - name: Test release checks
-        run: node --test .github/scripts/asc-next-build-number.test.mjs .github/scripts/check-nightly-release.test.cjs .github/scripts/thread-transfer-report.test.cjs .github/scripts/vercel-deployment-output.test.cjs .github/scripts/workflow-credentials.test.cjs
+        if: matrix.shard == 1
+        run: node --test .github/scripts/test-shard.test.cjs .github/scripts/asc-next-build-number.test.mjs .github/scripts/check-nightly-release.test.cjs .github/scripts/thread-transfer-report.test.cjs .github/scripts/vercel-deployment-output.test.cjs .github/scripts/workflow-credentials.test.cjs
 
       - name: Finish installing browser secret helper build libraries
         timeout-minutes: 5
@@ -349,13 +361,18 @@ jobs:
           TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}
           T3CODE_CLIENT_WIRE_BENCHMARK_REPORT_PATH: ${{ runner.temp }}/t3code-client-wire-benchmark.md
           T3CODE_CLIENT_WIRE_BENCHMARK_RESULT_PATH: ${{ runner.temp }}/client-wire-benchmark.json
+          # Four suites run at once on a 4 vCPU runner; vitest's default of a worker
+          # per core but one, in each suite, starved tests into their timeouts. One
+          # worker each left the job too slow to finish in time.
+          VITEST_MAX_WORKERS: 2
         run: |
           set -o pipefail
-          filters=(--filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web')
-          if [[ -n "$TEST_PACKAGES" ]]; then
-            filters=()
-            for package in $TEST_PACKAGES; do filters+=(--filter "$package"); done
-          fi
+          # shellcheck disable=SC2086 # one argument per package
+          packages=$(node .github/scripts/test-shard.cjs ${{ matrix.shard }} ${{ strategy.job-total }} $TEST_PACKAGES)
+          # No filter would run every package, so a shard left without one stops here.
+          if [[ -z "$packages" ]]; then echo "No packages for this shard."; exit 0; fi
+          filters=()
+          for package in $packages; do filters+=(--filter "$package"); done
           # The runner's trace writer can crash on surrogate pairs in test output.
           vp run --parallel --concurrency-limit 4 "${filters[@]}" test 2>&1 | python3 -u -c '
           import sys
@@ -403,7 +420,7 @@ jobs:
     name: Test Web ${{ matrix.shard }}
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -450,6 +467,10 @@ jobs:
           fi
 
       - name: Test
+        # Each worker drives its own Chromium beside the Vite server, which the
+        # default three workers starved on a 4 vCPU runner.
+        env:
+          VITEST_MAX_WORKERS: 2
         run: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
   # apps/server sets `fileParallelism: false`, so its test files run strictly
@@ -465,7 +486,7 @@ jobs:
       contents: read
       id-token: write
     name: Test Server ${{ matrix.shard }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     # Shards take 2-5 minutes. When the shared task cache throttles reads, each
     # failed fetch stalls vp for 15-90s, which pushed shards past 10 minutes.
     timeout-minutes: 20
@@ -626,7 +647,7 @@ jobs:
     name: Rust
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -659,8 +680,10 @@ jobs:
   mobile_native_static_analysis:
     name: Mobile Native Static Analysis
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.mobile_native != 'false' }}
-    runs-on: blacksmith-6vcpu-macos-27
+    # This fork has never been given a macOS runner: the job waits, then GitHub
+    # abandons it. It runs only in pingdotgg/t3code.
+    if: ${{ !cancelled() && github.repository == 'pingdotgg/t3code' && needs.changes.outputs.mobile_native != 'false' }}
+    runs-on: macos-latest
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -693,7 +716,7 @@ jobs:
     name: Release Smoke
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.release_smoke != 'false' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Checkout
@@ -733,23 +756,26 @@ jobs:
         mobile_native_static_analysis,
         release_smoke,
       ]
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require every job to pass
         env:
           RESULTS: ${{ toJSON(needs) }}
+          UPSTREAM: ${{ github.repository == 'pingdotgg/t3code' }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           # A job may skip only when `changes` said every gate it represents was
           # not needed. Gates are keyed by job name, except merged Build and the
           # macOS lint.
-          echo "$RESULTS" | jq -e '.changes.outputs as $gates
+          # Outside pingdotgg/t3code the macOS lint always skips.
+          echo "$RESULTS" | jq -e --argjson upstream "$UPSTREAM" '.changes.outputs as $gates
             | {build: ["build", "desktop_launch"], mobile_native_static_analysis: ["mobile_native"]} as $renamed
             | all(to_entries[];
                 .value.result == "success"
                 or (.value.result == "skipped"
-                  and (($renamed[.key] // [.key]) | all(.[]; $gates[.] == "false"))))' > /dev/null
+                  and ((.key == "mobile_native_static_analysis" and ($upstream | not))
+                    or (($renamed[.key] // [.key]) | all(.[]; $gates[.] == "false")))))' > /dev/null
 
       # thread-transfer-report.yml reads these artifacts after CI, so a run whose
       # server tests ran must have produced them.
