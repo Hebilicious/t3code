@@ -361,8 +361,9 @@ jobs:
         env:
           TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}
           # Four suites run at once on a 4 vCPU runner; vitest's default of a worker
-          # per core but one, in each suite, starved tests into their timeouts.
-          VITEST_MAX_WORKERS: 1
+          # per core but one, in each suite, starved tests into their timeouts. One
+          # worker each left the job too slow to finish in time.
+          VITEST_MAX_WORKERS: 2
         run: |
           set -o pipefail
           filters=(--filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web')
