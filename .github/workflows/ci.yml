@@ -360,6 +360,9 @@ jobs:
       - name: Test
         env:
           TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}
+          # Four suites run at once on a 4 vCPU runner; vitest's default of a worker
+          # per core but one, in each suite, starved tests into their timeouts.
+          VITEST_MAX_WORKERS: 1
         run: |
           set -o pipefail
           filters=(--filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web')
@@ -433,6 +436,10 @@ jobs:
           fi
 
       - name: Test
+        # Each worker drives its own Chromium beside the Vite server, which the
+        # default three workers starved on a 4 vCPU runner.
+        env:
+          VITEST_MAX_WORKERS: 2
         run: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
   # apps/server sets `fileParallelism: false`, so its test files run strictly
