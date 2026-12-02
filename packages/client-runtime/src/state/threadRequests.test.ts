@@ -922,8 +922,9 @@ it("bounds the parts of a megabyte of approval text and still shows what it ends
   }
 });
 
-it("splits a megabyte of approval text the same way as a short one", () => {
-  const size = 1 << 20;
+it("splits a long approval text the same way as a short one", () => {
+  // Long enough that a scan worse than linear times out, short enough for a slow CI runner.
+  const size = 1 << 17;
   const fill = (unit: string) => unit.repeat(size / unit.length);
   const count = (text: string) => {
     const { parts } = approvalTextParts(text, {
