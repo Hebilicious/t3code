@@ -259,6 +259,8 @@ export interface LocalIssueTrackerApi extends IssueTrackerApi {
    * installed. Called for every project on every listing, so it must be cheap when repeated.
    */
   readonly detectScope: (cwd: string) => Effect.Effect<string | null>;
+  /** The scope an issue key itself names (`QUA` for `QUA-12`), or null when it names none. */
+  readonly scopeOfKey: (key: string) => string | null;
 }
 
 export function isLocalIssueTracker(api: IssueTrackerApi): api is LocalIssueTrackerApi {

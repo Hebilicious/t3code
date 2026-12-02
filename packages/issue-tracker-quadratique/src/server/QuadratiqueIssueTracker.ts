@@ -261,6 +261,11 @@ const TEMPLATE = {
   assignees: [],
 };
 
+/** An issue id is its project's key, a dash and a number: `QUA-12` is an issue of `QUA`. */
+function scopeOfKey(key: string): string | null {
+  return /^([A-Za-z][A-Za-z0-9]*)-\d+$/.exec(key.trim())?.[1]?.toUpperCase() ?? null;
+}
+
 function categoriesOf(state: IssueListState): ReadonlyArray<Category> {
   if (state === "open") return OPEN_CATEGORIES;
   if (state === "closed") return CLOSED_CATEGORIES;
@@ -403,8 +408,8 @@ export const make = Effect.gen(function* () {
     run("getIssue", cwd, ["issue", "get", "--issue", key], IssueAnswer).pipe(
       Effect.map((answer) => answer.issue),
       Effect.filterOrFail(
-        // A key from a client may name another project's issue; it is not this scope's.
-        (issue) => issue.id.split("-")[0]?.toUpperCase() === scope.toUpperCase(),
+        // T3 decides what may be written from the scope, so a key must not name another scope's issue.
+        (issue) => scopeOfKey(issue.id) === scope.toUpperCase(),
         () => fail("getIssue", "not-found", "No such issue in this project."),
       ),
     );
@@ -453,6 +458,7 @@ export const make = Effect.gen(function* () {
     capabilities: CAPABILITIES,
     localHost: HOST,
     detectScope: (cwd) => Cache.get(scopes, cwd),
+    scopeOfKey,
     getViewer: () => Effect.succeed(VIEWER),
     listIssues,
     getIssue: Effect.fn("QuadratiqueIssueTracker.getIssue")(function* (input) {
