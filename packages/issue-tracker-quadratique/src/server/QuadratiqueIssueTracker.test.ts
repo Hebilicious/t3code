@@ -266,18 +266,39 @@ describe("QuadratiqueIssueTracker", () => {
     });
   });
 
-  it.effect("refuses an issue of another project", () => {
-    const { layer } = quadratique({
-      ...COMMON,
-      "issue get": { stdout: { issue: { ...issue, id: "VEL-1" } } },
-    });
-    return Effect.gen(function* () {
-      const tracker = yield* QuadratiqueIssueTracker.make;
-      expect(yield* Effect.flip(tracker.getIssue({ ...target, key: "VEL-1" }))).toMatchObject({
-        reason: "not-found",
+  it.effect(
+    "reads another project's issue under its own scope, and refuses it under this one",
+    () => {
+      const { layer } = quadratique({
+        ...COMMON,
+        "project list": {
+          stdout: {
+            items: [
+              { key: "QUA", workflow: WORKFLOW },
+              { key: "VEL", workflow: { statuses: [WORKFLOW.statuses[0]] } },
+            ],
+          },
+        },
+        "issue get": { stdout: { issue: { ...issue, id: "VEL-1", status: "todo" } } },
       });
-    }).pipe(Effect.provide(layer));
-  });
+      return Effect.gen(function* () {
+        const tracker = yield* QuadratiqueIssueTracker.make;
+        expect(tracker.scopeOfKey("VEL-1")).toBe("VEL");
+        expect(tracker.scopeOfKey("42")).toBeNull();
+        const detail = yield* tracker.getIssue({ ...target, scope: "VEL", key: "VEL-1" });
+        expect(detail).toMatchObject({
+          key: "VEL-1",
+          url: "http://127.0.0.1:40089/issues/VEL-1",
+          state: { name: "Todo" },
+        });
+        // Its own project's workflow, not this one's.
+        expect(detail.states.map((state) => state.name)).toEqual(["Todo"]);
+        expect(yield* Effect.flip(tracker.getIssue({ ...target, key: "VEL-1" }))).toMatchObject({
+          reason: "not-found",
+        });
+      }).pipe(Effect.provide(layer));
+    },
+  );
 
   it.effect("maps a refusal to its reason", () => {
     const { layer } = quadratique({
