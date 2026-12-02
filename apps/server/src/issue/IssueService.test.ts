@@ -1051,6 +1051,7 @@ describe("IssueService with a local tracker", () => {
           localHost: "quadratique",
           // Only the folder of `web` belongs to a Quadratique project.
           detectScope: (cwd) => Effect.succeed(cwd === "/w/web" ? "WEB" : null),
+          scopeOfKey: () => null,
         };
         const service = yield* makeService({
           projects: [project({ id: "web", repository: "acme/web" }), project({ id: "docs" })],
@@ -1087,5 +1088,46 @@ describe("IssueService with a local tracker", () => {
           }),
         ).toMatchObject({ host: "quadratique", writable: true });
       }),
+  );
+
+  it.effect("reads another project's issue by key under that project's own scope, read-only", () =>
+    Effect.gen(function* () {
+      const QUADRATIQUE = IssueTrackerKind.make("quadratique");
+      const read: string[] = [];
+      const local: LocalIssueTrackerApi = {
+        ...fakeTracker({
+          getIssue: (input) =>
+            Effect.sync(() => {
+              read.push(`${input.scope} ${input.key}`);
+              return issue(input.key);
+            }),
+        }),
+        kind: QUADRATIQUE,
+        localHost: "quadratique",
+        detectScope: () => Effect.succeed("WEB"),
+        scopeOfKey: (key) => /^([A-Z]+)-\d+$/.exec(key)?.[1] ?? null,
+      };
+      const service = yield* makeService({
+        projects: [project({ id: "web", repository: "acme/web" })],
+        trackers: [fakeTracker(), local],
+      });
+
+      const scope = yield* service.projectScope("web" as ProjectId, { key: "API-7" });
+      expect(scope).toEqual({
+        projectId: "web",
+        tracker: "quadratique",
+        host: "quadratique",
+        scope: "API",
+      });
+      expect(yield* service.detail({ ...scope, key: "API-7" })).toMatchObject({
+        scope: "API",
+        writable: false,
+      });
+      expect(read).toEqual(["API API-7"]);
+      // A key no local tracker reads still falls back to the project's own scope.
+      expect(yield* service.projectScope("web" as ProjectId, { key: "42" })).toMatchObject({
+        scope: "WEB",
+      });
+    }),
   );
 });
