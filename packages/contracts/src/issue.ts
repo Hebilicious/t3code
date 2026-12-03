@@ -703,6 +703,18 @@ export const IssueTrackerConnection = Schema.Struct({
 });
 export type IssueTrackerConnection = typeof IssueTrackerConnection.Type;
 
+/**
+ * A tracker that runs on the server's machine: the origin its issue links point at, and the scope
+ * each project's folder belongs to, so a client can open those links in the app.
+ */
+export const LocalIssueTrackerConnection = Schema.Struct({
+  tracker: IssueTrackerKind,
+  host: TrimmedNonEmptyString,
+  origin: TrimmedNonEmptyString,
+  scopes: Schema.Record(ProjectId, TrimmedNonEmptyString),
+});
+export type LocalIssueTrackerConnection = typeof LocalIssueTrackerConnection.Type;
+
 export const IssueTrackerConnectionList = Schema.Struct({
   /** Each standalone tracker's first account. */
   trackers: Schema.Array(IssueTrackerConnection),
@@ -716,6 +728,8 @@ export const IssueTrackerConnectionList = Schema.Struct({
   bindings: Schema.Record(ProjectId, IssueTrackerProjectBinding),
   /** Projects bound with an added account. Absent from older servers. */
   accountBindings: Schema.optional(Schema.Record(ProjectId, IssueTrackerProjectBinding)),
+  /** Trackers on the server's machine with a web app, such as Quadratique. Absent from older servers. */
+  local: Schema.optional(Schema.Array(LocalIssueTrackerConnection)),
 });
 export type IssueTrackerConnectionList = typeof IssueTrackerConnectionList.Type;
 

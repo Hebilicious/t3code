@@ -39,6 +39,7 @@ import {
   type IssueTrackerProjectBinding,
   issueTrackerBindingScopes,
   type IssueUpdateInput,
+  type LocalIssueTrackerConnection,
   type OrchestrationProjectShell,
   type ProjectId,
 } from "@t3tools/contracts";
@@ -238,6 +239,8 @@ export class IssueService extends Context.Service<
       },
       IssueError
     >;
+    /** The local trackers with a web app, its origin, and the scope each project's folder has. */
+    readonly localTrackers: Effect.Effect<ReadonlyArray<LocalIssueTrackerConnection>>;
   }
 >()("t3/issue/IssueService") {}
 
@@ -923,15 +926,59 @@ const make = Effect.gen(function* () {
     );
   };
 
+  const localTrackers: IssueService["Service"]["localTrackers"] = Effect.gen(function* () {
+    const shells = yield* projects.listShells().pipe(Effect.orElseSucceed(() => []));
+    const connections = yield* Effect.forEach(registry.local, (api) =>
+      Effect.gen(function* () {
+        const scoped = yield* Effect.forEach(
+          shells,
+          (project) =>
+            api
+              .detectScope(project.workspaceRoot)
+              .pipe(Effect.map((scope) => (scope === null ? [] : [{ project, scope }]))),
+          { concurrency: SCOPE_CONCURRENCY },
+        );
+        const claimed = scoped.flat();
+        const first = claimed[0];
+        if (first === undefined) return [];
+        const origin = yield* api.webOrigin(first.project.workspaceRoot);
+        if (origin === null) return [];
+        return [
+          {
+            tracker: api.kind,
+            host: api.localHost,
+            origin,
+            scopes: Object.fromEntries(claimed.map(({ project, scope }) => [project.id, scope])),
+          },
+        ];
+      }),
+    );
+    return connections.flat();
+  });
+
+  /** A local tracker's web app link, read against the origin it answers at. */
+  const findLocalIssueUrl = Effect.fn("IssueService.findLocalIssueUrl")(function* (value: string) {
+    const url = parseUrl(value);
+    if (url === null) return null;
+    for (const local of yield* localTrackers) {
+      const api = registry.get(local.tracker);
+      if (api === null || !isLocalIssueTracker(api)) continue;
+      const link = api.parseIssueUrl(url, local.origin);
+      if (link !== null) return { tracker: local.tracker, link };
+    }
+    return null;
+  });
+
   const resolveUrl: IssueService["Service"]["resolveUrl"] = Effect.fn("IssueService.resolveUrl")(
     function* (url, preferredProjectId) {
       const recognized = sourceControlDefinitions.parseIssueUrl(url);
       const standalone =
         recognized === null ? findStandaloneIssueUrl(registry.standalone, url) : null;
       const gitHost = recognized ?? (standalone === null ? yield* parseOnProjectHost(url) : null);
+      const local = gitHost === null && standalone === null ? yield* findLocalIssueUrl(url) : null;
       const parsed =
         gitHost === null
-          ? standalone
+          ? (standalone ?? local)
           : { tracker: IssueTrackerKind.make(gitHost.definition.kind), link: gitHost.link };
       if (parsed === null) {
         return yield* new IssueOperationError({
@@ -1080,6 +1127,7 @@ const make = Effect.gen(function* () {
     react: interactive(traced("react", react)),
     projectScope,
     resolveUrl,
+    localTrackers,
   });
 });
 

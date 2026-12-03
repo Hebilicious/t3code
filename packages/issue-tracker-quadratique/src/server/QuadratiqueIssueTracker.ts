@@ -10,7 +10,6 @@ import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
-  IssueTrackerKind,
   type IssueActor,
   type IssueCapabilities,
   type IssueComment,
@@ -26,9 +25,14 @@ import {
 } from "@t3tools/source-control-core/server/IssueTracker";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 
-export const KIND = IssueTrackerKind.make("quadratique");
-/** Quadratique has no host of its own; this names it wherever a host is shown or keyed. */
-export const HOST = "quadratique";
+import {
+  QUADRATIQUE_HOST,
+  QUADRATIQUE_KIND,
+  parseQuadratiqueIssueUrl,
+} from "../shared/issueUrl.ts";
+
+export const KIND = QUADRATIQUE_KIND;
+export const HOST = QUADRATIQUE_HOST;
 const COMMAND = "quadratique";
 const TIMEOUT_MS = 30_000;
 
@@ -472,6 +476,12 @@ export const make = Effect.gen(function* () {
     capabilities: CAPABILITIES,
     localHost: HOST,
     detectScope: (cwd) => Cache.get(scopes, cwd),
+    webOrigin: (cwd) =>
+      Cache.get(webApps, cwd).pipe(
+        Effect.map((base) => base.origin),
+        Effect.orElseSucceed(() => null),
+      ),
+    parseIssueUrl: parseQuadratiqueIssueUrl,
     scopeOfKey,
     getViewer: () => Effect.succeed(VIEWER),
     listIssues,

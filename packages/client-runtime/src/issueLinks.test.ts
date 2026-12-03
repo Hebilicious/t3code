@@ -160,6 +160,43 @@ describe("resolveIssueLinkTarget", () => {
     ]).toEqual(["p2", "p1"]);
   });
 
+  it("reads a Quadratique link through the project of its key's project, else any on Quadratique", () => {
+    const [p1, p2] = [ProjectId.make("p1"), ProjectId.make("p2")];
+    const trackers = {
+      trackers: [],
+      bindings: {},
+      local: [
+        {
+          tracker: IssueTrackerKind.make("quadratique"),
+          host: "quadratique",
+          origin: "http://quadratique.localhost",
+          scopes: { [p1]: "API", [p2]: "WEB" },
+        },
+      ],
+    };
+    const resolve = (url: string) => resolveIssueLinkTarget({ url, projects, trackers });
+
+    expect(resolve("http://quadratique.localhost/issues/WEB-6")).toMatchObject({
+      ref: {
+        projectId: "p2",
+        tracker: "quadratique",
+        host: "quadratique",
+        scope: "WEB",
+        key: "WEB-6",
+      },
+    });
+    // Another Quadratique project's issue is lent a project on Quadratique, read-only.
+    expect(resolve("http://quadratique.localhost/issues/acid-2")?.ref).toMatchObject({
+      projectId: "p1",
+      scope: "ACID",
+      key: "ACID-2",
+    });
+    expect(resolve("http://elsewhere.localhost/issues/WEB-6")).toBeNull();
+    expect(
+      resolveIssueLinkTarget({ url: "http://quadratique.localhost/issues/WEB-6", projects }),
+    ).toBeNull();
+  });
+
   it.each([
     "https://github.com.evil.example/acme/web/issues/7",
     "https://github.com/acme/web/pull/7",
@@ -174,6 +211,7 @@ describe("mayContainStandaloneIssueLink", () => {
     ["[issue](https://LINEAR.APP/acme/issue/WEB-17)", true],
     ["[issue](https://linear.app:443/acme/issue/WEB-17)", true],
     ["[issue](https://github.com/acme/web/issues/7)", false],
+    ["[ACID-6](http://quadratique.localhost/issues/ACID-6)", true],
   ])("classifies %s as %s", (text, expected) => {
     expect(mayContainStandaloneIssueLink(text)).toBe(expected);
   });
