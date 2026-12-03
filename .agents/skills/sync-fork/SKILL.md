@@ -30,6 +30,12 @@ links the script onto its PATH once:
 `ln -sf "$PWD/scripts/t3dev" ~/.local/bin/t3dev`. Start T3 with `t3dev`, or
 through the device's `t3dev` systemd user unit if it has one.
 
+Agents that T3 starts inherit its `PATH`, so their bare `vp` is this
+checkout's (`node_modules/.t3dev-bin/vp`). In a worktree that loads a second
+copy of vitest, and every test fails with "Cannot read properties of
+undefined (reading 'config')". In a worktree, run `pnpm exec vp`, or put
+`$PWD/node_modules/.bin` first on `PATH`.
+
 `.env.schema` (gitignored, one per device) holds the dev login token for
 `--dev`, encrypted with varlock. Never print it.
 
