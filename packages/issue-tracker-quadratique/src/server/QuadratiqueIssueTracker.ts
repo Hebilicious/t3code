@@ -154,7 +154,11 @@ const ProjectList = Schema.Struct({
   ),
 });
 const Instructions = Schema.Struct({ project: Schema.optional(Schema.String) });
-const UiAnswer = Schema.Struct({ url: Schema.String });
+/** The web app answers at `origin` when the server was started with one, else at `web`. */
+const ServerStatus = Schema.Struct({
+  origin: Schema.optional(Schema.String),
+  web: Schema.optional(Schema.String),
+});
 /** Every refusal names itself by `_tag` on standard output. */
 const decodeRefusal = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ _tag: Schema.String })),
@@ -350,7 +354,17 @@ export const make = Effect.gen(function* () {
 
   // The server's port changes when it restarts, so its address is read again each minute.
   const webApps = yield* Cache.makeWith(
-    (cwd: string) => run("ui", cwd, ["ui"], UiAnswer).pipe(Effect.map((ui) => new URL(ui.url))),
+    (cwd: string) =>
+      run("serverStatus", cwd, ["server", "status"], ServerStatus).pipe(
+        Effect.flatMap(({ origin, web }) => {
+          const address = origin ?? web;
+          return address === undefined
+            ? Effect.fail(
+                fail("serverStatus", "failed", "Quadratique's server runs without its web app."),
+              )
+            : Effect.succeed(new URL(address));
+        }),
+      ),
     {
       capacity: 16,
       timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.minutes(1) : Duration.zero),
