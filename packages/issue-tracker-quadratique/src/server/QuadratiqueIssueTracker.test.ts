@@ -73,7 +73,9 @@ function quadratique(
 
 const COMMON = {
   "project list": { stdout: { items: [{ key: "QUA", workflow: WORKFLOW }] } },
-  ui: { stdout: { url: "http://127.0.0.1:40089/", opened: false } },
+  "server status": {
+    stdout: { running: true, ui: 40089, web: "http://127.0.0.1:40089/" },
+  },
 };
 
 const target = { cwd: "/repo", host: QuadratiqueIssueTracker.HOST, scope: "QUA" };
@@ -133,6 +135,32 @@ describe("QuadratiqueIssueTracker", () => {
         expect(run.env).toHaveProperty("CLAUDECODE", undefined);
         expect(run.env).toHaveProperty("T3CODE_THREAD_ID", undefined);
       }
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("links issues at the server's proxy origin when it was started with one", () => {
+    const { layer } = quadratique({
+      ...COMMON,
+      "server status": {
+        stdout: {
+          running: true,
+          ui: 4000,
+          origin: "http://quadratique.localhost",
+          web: "http://127.0.0.1:4000/",
+        },
+      },
+      "issue list": { stdout: { items: [summary] } },
+    });
+    return Effect.gen(function* () {
+      const tracker = yield* QuadratiqueIssueTracker.make;
+      const page = yield* tracker.listIssues({
+        ...target,
+        involvement: "all",
+        state: "open",
+        limit: 50,
+        sort: "updated",
+      });
+      expect(page.items[0]?.url).toBe("http://quadratique.localhost/issues/QUA-1");
     }).pipe(Effect.provide(layer));
   });
 
