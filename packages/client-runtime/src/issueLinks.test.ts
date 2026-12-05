@@ -169,7 +169,7 @@ describe("resolveIssueLinkTarget", () => {
         {
           tracker: IssueTrackerKind.make("quadratique"),
           host: "quadratique",
-          origin: "http://quadratique.localhost",
+          origins: ["http://quadratique.localhost", "http://127.0.0.1:4000"],
           scopes: { [p1]: "API", [p2]: "WEB" },
         },
       ],
@@ -191,6 +191,7 @@ describe("resolveIssueLinkTarget", () => {
       scope: "ACID",
       key: "ACID-2",
     });
+    expect(resolve("http://127.0.0.1:4000/issues/WEB-6")?.ref.projectId).toBe("p2");
     expect(resolve("http://elsewhere.localhost/issues/WEB-6")).toBeNull();
     expect(
       resolveIssueLinkTarget({ url: "http://quadratique.localhost/issues/WEB-6", projects }),

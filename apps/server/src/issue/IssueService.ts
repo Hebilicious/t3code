@@ -941,13 +941,13 @@ const make = Effect.gen(function* () {
         const claimed = scoped.flat();
         const first = claimed[0];
         if (first === undefined) return [];
-        const origin = yield* api.webOrigin(first.project.workspaceRoot);
-        if (origin === null) return [];
+        const origins = yield* api.webOrigins(first.project.workspaceRoot);
+        if (origins.length === 0) return [];
         return [
           {
             tracker: api.kind,
             host: api.localHost,
-            origin,
+            origins,
             scopes: Object.fromEntries(claimed.map(({ project, scope }) => [project.id, scope])),
           },
         ];
@@ -956,14 +956,14 @@ const make = Effect.gen(function* () {
     return connections.flat();
   });
 
-  /** A local tracker's web app link, read against the origin it answers at. */
+  /** A local tracker's web app link, read against the origins it answers at. */
   const findLocalIssueUrl = Effect.fn("IssueService.findLocalIssueUrl")(function* (value: string) {
     const url = parseUrl(value);
     if (url === null) return null;
     for (const local of yield* localTrackers) {
       const api = registry.get(local.tracker);
       if (api === null || !isLocalIssueTracker(api)) continue;
-      const link = api.parseIssueUrl(url, local.origin);
+      const link = api.parseIssueUrl(url, local.origins);
       if (link !== null) return { tracker: local.tracker, link };
     }
     return null;

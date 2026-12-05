@@ -162,6 +162,7 @@ const Instructions = Schema.Struct({ project: Schema.optional(Schema.String) });
 const ServerStatus = Schema.Struct({
   origin: Schema.optional(Schema.String),
   web: Schema.optional(Schema.String),
+  ui: Schema.optional(Schema.Number),
 });
 /** Every refusal names itself by `_tag` on standard output. */
 const decodeRefusal = Schema.decodeUnknownOption(
@@ -360,13 +361,17 @@ export const make = Effect.gen(function* () {
   const webApps = yield* Cache.makeWith(
     (cwd: string) =>
       run("serverStatus", cwd, ["server", "status"], ServerStatus).pipe(
-        Effect.flatMap(({ origin, web }) => {
+        Effect.flatMap(({ origin, web, ui }) => {
           const address = origin ?? web;
-          return address === undefined
-            ? Effect.fail(
-                fail("serverStatus", "failed", "Quadratique's server runs without its web app."),
-              )
-            : Effect.succeed(new URL(address));
+          if (address === undefined) {
+            return Effect.fail(
+              fail("serverStatus", "failed", "Quadratique's server runs without its web app."),
+            );
+          }
+          const base = new URL(address);
+          // Beside its proxy origin, the web app answers at its numeric address, never `localhost`.
+          const loopback = ui === undefined ? [] : [`http://127.0.0.1:${ui}`];
+          return Effect.succeed({ base, origins: [...new Set([base.origin, ...loopback])] });
         }),
       ),
     {
@@ -376,7 +381,7 @@ export const make = Effect.gen(function* () {
   );
   const issueUrl = (cwd: string, key: string) =>
     Cache.get(webApps, cwd).pipe(
-      Effect.map((base) => new URL(`/issues/${encodeURIComponent(key)}`, base).toString()),
+      Effect.map(({ base }) => new URL(`/issues/${encodeURIComponent(key)}`, base).toString()),
     );
 
   const scopes = yield* Cache.makeWith(
@@ -476,10 +481,10 @@ export const make = Effect.gen(function* () {
     capabilities: CAPABILITIES,
     localHost: HOST,
     detectScope: (cwd) => Cache.get(scopes, cwd),
-    webOrigin: (cwd) =>
+    webOrigins: (cwd) =>
       Cache.get(webApps, cwd).pipe(
-        Effect.map((base) => base.origin),
-        Effect.orElseSucceed(() => null),
+        Effect.map(({ origins }) => origins),
+        Effect.orElseSucceed(() => []),
       ),
     parseIssueUrl: parseQuadratiqueIssueUrl,
     scopeOfKey,

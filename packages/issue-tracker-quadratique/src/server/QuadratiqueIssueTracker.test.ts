@@ -161,6 +161,18 @@ describe("QuadratiqueIssueTracker", () => {
         sort: "updated",
       });
       expect(page.items[0]?.url).toBe("http://quadratique.localhost/issues/QUA-1");
+      expect(yield* tracker.webOrigins("/repo")).toEqual([
+        "http://quadratique.localhost",
+        "http://127.0.0.1:4000",
+      ]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("answers at its numeric address alone when it has no proxy origin", () => {
+    const { layer } = quadratique(COMMON);
+    return Effect.gen(function* () {
+      const tracker = yield* QuadratiqueIssueTracker.make;
+      expect(yield* tracker.webOrigins("/repo")).toEqual(["http://127.0.0.1:40089"]);
     }).pipe(Effect.provide(layer));
   });
 

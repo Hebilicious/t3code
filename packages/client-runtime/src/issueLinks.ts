@@ -113,7 +113,9 @@ function resolveLocalIssueLink<Project extends LinkProject>(
   }
   for (const local of trackers?.local ?? []) {
     const link =
-      local.tracker === QUADRATIQUE_KIND ? parseQuadratiqueIssueUrl(parsedUrl, local.origin) : null;
+      local.tracker === QUADRATIQUE_KIND
+        ? parseQuadratiqueIssueUrl(parsedUrl, local.origins)
+        : null;
     if (link === null) continue;
     const onTracker = projects.filter((project) => local.scopes[project.id] !== undefined);
     const preferFirst = (candidates: ReadonlyArray<Project>) =>
