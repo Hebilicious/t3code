@@ -164,15 +164,19 @@ describe("QuadratiqueIssueTracker", () => {
       expect(yield* tracker.webOrigins("/repo")).toEqual([
         "http://quadratique.localhost",
         "http://127.0.0.1:4000",
+        "http://localhost:4000",
       ]);
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("answers at its numeric address alone when it has no proxy origin", () => {
+  it.effect("answers at its loopback addresses alone when it has no proxy origin", () => {
     const { layer } = quadratique(COMMON);
     return Effect.gen(function* () {
       const tracker = yield* QuadratiqueIssueTracker.make;
-      expect(yield* tracker.webOrigins("/repo")).toEqual(["http://127.0.0.1:40089"]);
+      expect(yield* tracker.webOrigins("/repo")).toEqual([
+        "http://127.0.0.1:40089",
+        "http://localhost:40089",
+      ]);
     }).pipe(Effect.provide(layer));
   });
 
