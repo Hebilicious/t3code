@@ -704,13 +704,13 @@ export const IssueTrackerConnection = Schema.Struct({
 export type IssueTrackerConnection = typeof IssueTrackerConnection.Type;
 
 /**
- * A tracker that runs on the server's machine: the origin its issue links point at, and the scope
+ * A tracker that runs on the server's machine: the origins its issue links point at, and the scope
  * each project's folder belongs to, so a client can open those links in the app.
  */
 export const LocalIssueTrackerConnection = Schema.Struct({
   tracker: IssueTrackerKind,
   host: TrimmedNonEmptyString,
-  origin: TrimmedNonEmptyString,
+  origins: Schema.Array(TrimmedNonEmptyString),
   scopes: Schema.Record(ProjectId, TrimmedNonEmptyString),
 });
 export type LocalIssueTrackerConnection = typeof LocalIssueTrackerConnection.Type;

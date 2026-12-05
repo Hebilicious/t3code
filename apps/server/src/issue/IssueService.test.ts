@@ -1047,7 +1047,7 @@ describe("IssueService with a local tracker", () => {
         detectScope: (cwd) =>
           Effect.succeed(cwd === "/w/web" ? "WEB" : cwd === "/w/api" ? "API" : null),
         scopeOfKey: (key) => /^([A-Z]+)-\d+$/.exec(key)?.[1] ?? null,
-        webOrigin: () => Effect.succeed("http://quadratique.localhost"),
+        webOrigins: () => Effect.succeed(["http://quadratique.localhost", "http://127.0.0.1:4000"]),
         parseIssueUrl: parseQuadratiqueIssueUrl,
       };
       const service = yield* makeService({
@@ -1059,7 +1059,7 @@ describe("IssueService with a local tracker", () => {
         {
           tracker: "quadratique",
           host: "quadratique",
-          origin: "http://quadratique.localhost",
+          origins: ["http://quadratique.localhost", "http://127.0.0.1:4000"],
           scopes: { web: "WEB", api: "API" },
         },
       ]);
@@ -1073,6 +1073,10 @@ describe("IssueService with a local tracker", () => {
         key: "API-7",
         writable: true,
       });
+      expect(
+        (yield* service.resolveUrl("http://127.0.0.1:4000/issues/API-7", "web" as ProjectId))
+          .projectId,
+      ).toBe("api");
     }),
   );
 
@@ -1095,7 +1099,7 @@ describe("IssueService with a local tracker", () => {
           // Only the folder of `web` belongs to a Quadratique project.
           detectScope: (cwd) => Effect.succeed(cwd === "/w/web" ? "WEB" : null),
           scopeOfKey: () => null,
-          webOrigin: () => Effect.succeed(null),
+          webOrigins: () => Effect.succeed([]),
           parseIssueUrl: () => null,
         };
         const service = yield* makeService({
@@ -1151,7 +1155,7 @@ describe("IssueService with a local tracker", () => {
         localHost: "quadratique",
         detectScope: () => Effect.succeed("WEB"),
         scopeOfKey: (key) => /^([A-Z]+)-\d+$/.exec(key)?.[1] ?? null,
-        webOrigin: () => Effect.succeed(null),
+        webOrigins: () => Effect.succeed([]),
         parseIssueUrl: () => null,
       };
       const service = yield* makeService({
