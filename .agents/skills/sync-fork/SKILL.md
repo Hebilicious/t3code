@@ -12,6 +12,10 @@ GitHub, so `origin/heb` is the source of truth and is always pushed.
 - `origin` is the fork, `https://github.com/Hebilicious/t3code`.
 - `upstream` is `https://github.com/pingdotgg/t3code`. Add it if missing:
   `git remote add upstream https://github.com/pingdotgg/t3code.git`.
+- `gh repo set-default --view` must print `Hebilicious/t3code`. With two
+  remotes, `gh` and T3's `pull_request_create` open pull requests in the
+  default repository, so an upstream default sends them to pingdotgg/t3code.
+  Fix it with `gh repo set-default Hebilicious/t3code`.
 - `heb` is the only local branch. Updating rewrites its history, so other
   devices reset to `origin/heb`; they never merge it.
 
@@ -48,6 +52,7 @@ Needs git, proto, sqlite3, and Tailscale signed in to the tailnet (for
 git clone -b heb https://github.com/Hebilicious/t3code.git ~/GitHub/t3code
 cd ~/GitHub/t3code
 git remote add upstream https://github.com/pingdotgg/t3code.git
+gh repo set-default Hebilicious/t3code
 proto install && pnpm install
 ln -sf "$PWD/scripts/t3dev" ~/.local/bin/t3dev
 t3dev
