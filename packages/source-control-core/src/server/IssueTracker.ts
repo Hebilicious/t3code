@@ -261,6 +261,10 @@ export interface LocalIssueTrackerApi extends IssueTrackerApi {
   readonly detectScope: (cwd: string) => Effect.Effect<string | null>;
   /** The scope an issue key itself names (`QUA` for `QUA-12`), or null when it names none. */
   readonly scopeOfKey: (key: string) => string | null;
+  /** Every origin the tracker's web app answers at, read from the folder `cwd`; none without one. */
+  readonly webOrigins: (cwd: string) => Effect.Effect<ReadonlyArray<string>>;
+  /** The issue a page of that web app shows, or null for any other URL. */
+  readonly parseIssueUrl: (url: URL, origins: ReadonlyArray<string>) => IssueLink | null;
 }
 
 export function isLocalIssueTracker(api: IssueTrackerApi): api is LocalIssueTrackerApi {

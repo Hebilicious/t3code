@@ -19,6 +19,11 @@ import {
   type TrackerIssueDetail,
 } from "@t3tools/source-control-core/server/IssueTracker";
 import { IssueTrackerAccount } from "@t3tools/source-control-core/server/IssueTrackerHost";
+import {
+  QUADRATIQUE_HOST,
+  QUADRATIQUE_KIND,
+  parseQuadratiqueIssueUrl,
+} from "@t3tools/issue-tracker-quadratique/shared/issueUrl";
 
 import { PersistenceSqlError } from "../persistence/Errors.ts";
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
@@ -1033,6 +1038,48 @@ describe("IssueService with a standalone tracker", () => {
 });
 
 describe("IssueService with a local tracker", () => {
+  it.effect("resolves a link to the local tracker's web app through the project of its scope", () =>
+    Effect.gen(function* () {
+      const local: LocalIssueTrackerApi = {
+        ...fakeTracker(),
+        kind: QUADRATIQUE_KIND,
+        localHost: QUADRATIQUE_HOST,
+        detectScope: (cwd) =>
+          Effect.succeed(cwd === "/w/web" ? "WEB" : cwd === "/w/api" ? "API" : null),
+        scopeOfKey: (key) => /^([A-Z]+)-\d+$/.exec(key)?.[1] ?? null,
+        webOrigins: () => Effect.succeed(["http://quadratique.localhost", "http://127.0.0.1:4000"]),
+        parseIssueUrl: parseQuadratiqueIssueUrl,
+      };
+      const service = yield* makeService({
+        projects: [project({ id: "web" }), project({ id: "api" }), project({ id: "docs" })],
+        trackers: [fakeTracker(), local],
+      });
+
+      expect(yield* service.localTrackers).toEqual([
+        {
+          tracker: "quadratique",
+          host: "quadratique",
+          origins: ["http://quadratique.localhost", "http://127.0.0.1:4000"],
+          scopes: { web: "WEB", api: "API" },
+        },
+      ]);
+      expect(
+        yield* service.resolveUrl("http://quadratique.localhost/issues/API-7", "web" as ProjectId),
+      ).toEqual({
+        projectId: "api",
+        tracker: "quadratique",
+        host: "quadratique",
+        scope: "API",
+        key: "API-7",
+        writable: true,
+      });
+      expect(
+        (yield* service.resolveUrl("http://127.0.0.1:4000/issues/API-7", "web" as ProjectId))
+          .projectId,
+      ).toBe("api");
+    }),
+  );
+
   it.effect(
     "lists the scope a local tracker claims for a project's folder beside its git host",
     () =>
@@ -1052,6 +1099,8 @@ describe("IssueService with a local tracker", () => {
           // Only the folder of `web` belongs to a Quadratique project.
           detectScope: (cwd) => Effect.succeed(cwd === "/w/web" ? "WEB" : null),
           scopeOfKey: () => null,
+          webOrigins: () => Effect.succeed([]),
+          parseIssueUrl: () => null,
         };
         const service = yield* makeService({
           projects: [project({ id: "web", repository: "acme/web" }), project({ id: "docs" })],
@@ -1106,6 +1155,8 @@ describe("IssueService with a local tracker", () => {
         localHost: "quadratique",
         detectScope: () => Effect.succeed("WEB"),
         scopeOfKey: (key) => /^([A-Z]+)-\d+$/.exec(key)?.[1] ?? null,
+        webOrigins: () => Effect.succeed([]),
+        parseIssueUrl: () => null,
       };
       const service = yield* makeService({
         projects: [project({ id: "web", repository: "acme/web" })],
