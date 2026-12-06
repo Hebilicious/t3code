@@ -9295,18 +9295,286 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
-  it.effect("selects the latest waiting secret only from active runs", () =>
-    Effect.gen(function* () {
-      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
-      const sql = yield* SqlClient.SqlClient;
-      const suffix = "shell-pending-secret";
-      const threadId = yield* addRolledBackRecoveryCandidate(suffix);
-      const runId = RunId.make(`run:${suffix}:rolled-back`);
-      const nodeId = NodeId.make(`node:${suffix}:rolled-back`);
-      const now = yield* DateTime.now;
-      const addSecret = (id: string, ordinal: number, status: "waiting" | "completed") =>
-        projectionStore.apply({
-          id: EventId.make(`event:${id}`),
+  it.effect(
+    "keeps waiting secrets active across completed runs until rolled back or moved past",
+    () =>
+      Effect.gen(function* () {
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const sql = yield* SqlClient.SqlClient;
+        const suffix = "shell-pending-secret";
+        const threadId = yield* addRolledBackRecoveryCandidate(suffix);
+        const runId = RunId.make(`run:${suffix}:rolled-back`);
+        const nodeId = NodeId.make(`node:${suffix}:rolled-back`);
+        const now = yield* DateTime.now;
+        const addSecret = (id: string, ordinal: number, status: "waiting" | "completed") =>
+          projectionStore.apply({
+            id: EventId.make(`event:${id}`),
+            type: "turn-item.updated",
+            threadId,
+            runId,
+            nodeId,
+            driver,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(id),
+              threadId,
+              runId,
+              nodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal,
+              status,
+              title: null,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: DateTime.add(now, { seconds: ordinal }),
+              type: "secret_request",
+              label: "Test credential",
+              reason: "Test pending input",
+              secretStatus: status === "waiting" ? "pending" : "saved",
+            },
+          });
+        yield* addSecret("secret:a", 2, "waiting");
+        yield* addSecret("secret:b", 3, "waiting");
+        yield* addSecret("secret:c", 4, "completed");
+
+        yield* sql`
+        UPDATE orchestration_v2_projection_runs
+        SET status = 'running', payload_json = json_set(payload_json, '$.status', 'running')
+        WHERE run_id = ${runId}
+      `;
+        yield* assertShellIndexCoversShells();
+        const secretOnlyShell = (yield* projectionStore.getShellSnapshot()).threads.find(
+          (thread) => thread.id === threadId,
+        );
+        const secretOnlyProjection = yield* projectionStore.getThreadProjection(threadId);
+        for (const shell of [
+          secretOnlyShell,
+          ProjectionStore.threadShellFromProjection(secretOnlyProjection),
+        ]) {
+          assert.equal(shell?.pendingRuntimeRequest?.id, "secret:b");
+          assert.isTrue(shell?.pendingRuntimeRequest?.blocking);
+          assert.isTrue(shell?.pendingRuntimeRequest?.userOnly);
+        }
+
+        const requestId = RuntimeRequestId.make(`request:${suffix}:async`);
+        yield* projectionStore.apply({
+          id: EventId.make(`event:${suffix}:async`),
+          type: "runtime-request.updated",
+          threadId,
+          runId,
+          nodeId,
+          driver,
+          occurredAt: now,
+          payload: {
+            id: requestId,
+            nodeId,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "user_input",
+            status: "pending",
+            responseCapability: { type: "message" },
+            createdAt: DateTime.subtract(now, { seconds: 1 }),
+            resolvedAt: null,
+          },
+        });
+
+        for (const responseCapability of [
+          { type: "live", providerSessionId: ProviderSessionId.make("session:pending-secret") },
+          { type: "message" },
+        ] as const) {
+          for (const fresh of [true, false]) {
+            yield* projectionStore.apply({
+              id: EventId.make("event:" + suffix + ":fresh-" + fresh),
+              type: "runtime-request.updated",
+              threadId,
+              runId,
+              nodeId,
+              driver,
+              occurredAt: now,
+              payload: {
+                id: requestId,
+                nodeId,
+                providerTurnId: null,
+                nativeRequestRef: null,
+                kind: "user_input",
+                status: "pending",
+                responseCapability,
+                createdAt: fresh
+                  ? DateTime.add(now, { seconds: 5 })
+                  : DateTime.subtract(now, { seconds: 1 }),
+                resolvedAt: null,
+              },
+            });
+            for (const shell of [
+              (yield* projectionStore.getShellSnapshot()).threads.find(
+                (thread) => thread.id === threadId,
+              ),
+              ProjectionStore.threadShellFromProjection(
+                yield* projectionStore.getThreadProjection(threadId),
+              ),
+            ]) {
+              assert.equal(shell?.pendingRuntimeRequest?.id, fresh ? requestId : "secret:b");
+            }
+          }
+        }
+
+        for (const status of [
+          "preparing",
+          "starting",
+          "running",
+          "waiting",
+          "rolled_back",
+          "completed",
+        ]) {
+          yield* sql`
+          UPDATE orchestration_v2_projection_runs
+          SET status = ${status}, payload_json = json_set(payload_json, '$.status', ${status})
+          WHERE run_id = ${runId}
+        `;
+          const shell = yield* projectionStore.getShellSnapshot();
+          const thread = shell.threads.find((candidate) => candidate.id === threadId);
+          assert.isDefined(thread);
+          const projection = yield* projectionStore.getThreadProjection(threadId);
+          const memoryShell = ProjectionStore.threadShellFromProjection(projection);
+          const dropped = status === "rolled_back";
+          assert.deepEqual(
+            [thread?.pendingRuntimeRequest?.id, memoryShell.pendingRuntimeRequest?.id],
+            dropped ? [requestId, requestId] : ["secret:b", "secret:b"],
+          );
+          assert.deepEqual(
+            [thread?.pendingRuntimeRequest?.blocking, memoryShell.pendingRuntimeRequest?.blocking],
+            dropped ? [false, false] : [true, true],
+          );
+          assert.deepEqual(
+            [thread?.pendingRuntimeRequest?.userOnly, memoryShell.pendingRuntimeRequest?.userOnly],
+            dropped ? [undefined, undefined] : [true, true],
+          );
+        }
+
+        const laterRunAt = DateTime.add(now, { seconds: 20 });
+        const laterCompletedAt = DateTime.add(now, { seconds: 25 });
+        yield* projectionStore.apply({
+          id: EventId.make(`event:${suffix}:later-run`),
+          type: "run.created",
+          threadId,
+          occurredAt: laterCompletedAt,
+          payload: {
+            id: RunId.make(`run:${suffix}:later`),
+            threadId,
+            ordinal: 2,
+            providerInstanceId,
+            modelSelection,
+            providerThreadId: null,
+            userMessageId: MessageId.make(`message:${suffix}:later`),
+            rootNodeId: NodeId.make(`node:${suffix}:later`),
+            activeAttemptId: null,
+            status: "completed",
+            requestedAt: laterRunAt,
+            startedAt: laterRunAt,
+            completedAt: laterCompletedAt,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        });
+        const afterLaterShell = yield* projectionStore.getShellSnapshot();
+        const afterLaterThread = afterLaterShell.threads.find(
+          (candidate) => candidate.id === threadId,
+        );
+        const afterLaterMemory = ProjectionStore.threadShellFromProjection(
+          yield* projectionStore.getThreadProjection(threadId),
+        );
+        assert.deepEqual(
+          [afterLaterThread?.pendingRuntimeRequest?.id, afterLaterMemory.pendingRuntimeRequest?.id],
+          [requestId, requestId],
+        );
+        assert.deepEqual(
+          [
+            afterLaterThread?.pendingRuntimeRequest?.blocking,
+            afterLaterMemory.pendingRuntimeRequest?.blocking,
+          ],
+          [false, false],
+        );
+        assert.deepEqual(
+          [
+            afterLaterThread?.pendingRuntimeRequest?.userOnly,
+            afterLaterMemory.pendingRuntimeRequest?.userOnly,
+          ],
+          [undefined, undefined],
+        );
+      }),
+  );
+
+  it.effect(
+    "clears waiting secret runtime request and unblocks settlement after a user-authored message",
+    () =>
+      Effect.gen(function* () {
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const suffix = "shell-pending-secret-settle";
+        const threadId = ThreadId.make(`thread:${suffix}`);
+        const runId = RunId.make(`run:${suffix}:1`);
+        const nodeId = NodeId.make(`node:${suffix}:1`);
+        yield* projectionStore.apply({
+          id: EventId.make(`event:${suffix}:thread`),
+          type: "thread.created",
+          threadId,
+          occurredAt: now,
+          payload: {
+            createdBy: "user",
+            creationSource: "web",
+            id: threadId,
+            projectId: ProjectId.make(`project:${suffix}`),
+            title: "Pending secret settlement",
+            providerInstanceId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: null,
+            lineage: {
+              parentThreadId: null,
+              relationshipToParent: null,
+              rootThreadId: threadId,
+            },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+        });
+        yield* projectionStore.apply({
+          id: EventId.make(`event:${suffix}:run`),
+          type: "run.created",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: runId,
+            threadId,
+            ordinal: 1,
+            providerInstanceId,
+            modelSelection,
+            providerThreadId: null,
+            userMessageId: MessageId.make(`message:${suffix}:1`),
+            rootNodeId: nodeId,
+            activeAttemptId: null,
+            status: "completed",
+            requestedAt: now,
+            startedAt: now,
+            completedAt: now,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        });
+        yield* projectionStore.apply({
+          id: EventId.make(`event:${suffix}:secret`),
           type: "turn-item.updated",
           threadId,
           runId,
@@ -9314,7 +9582,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           driver,
           occurredAt: now,
           payload: {
-            id: TurnItemId.make(id),
+            id: TurnItemId.make(`secret:${suffix}`),
             threadId,
             runId,
             nodeId,
@@ -9322,136 +9590,69 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             providerTurnId: null,
             nativeItemRef: null,
             parentItemId: null,
-            ordinal,
-            status,
+            ordinal: 1,
+            status: "waiting",
             title: null,
             startedAt: now,
             completedAt: null,
-            updatedAt: DateTime.add(now, { seconds: ordinal }),
+            updatedAt: now,
             type: "secret_request",
-            label: "Test credential",
-            reason: "Test pending input",
-            secretStatus: status === "waiting" ? "pending" : "saved",
+            label: "API key",
+            reason: "Blocked until saved or moved past",
+            secretStatus: "pending",
           },
         });
-      yield* addSecret("secret:a", 2, "waiting");
-      yield* addSecret("secret:b", 3, "waiting");
-      yield* addSecret("secret:c", 4, "completed");
 
-      yield* sql`
-        UPDATE orchestration_v2_projection_runs
-        SET status = 'running', payload_json = json_set(payload_json, '$.status', 'running')
-        WHERE run_id = ${runId}
-      `;
-      yield* assertShellIndexCoversShells();
-      const secretOnlyShell = (yield* projectionStore.getShellSnapshot()).threads.find(
-        (thread) => thread.id === threadId,
-      );
-      const secretOnlyProjection = yield* projectionStore.getThreadProjection(threadId);
-      for (const shell of [
-        secretOnlyShell,
-        ProjectionStore.threadShellFromProjection(secretOnlyProjection),
-      ]) {
-        assert.equal(shell?.pendingRuntimeRequest?.id, "secret:b");
-        assert.isTrue(shell?.pendingRuntimeRequest?.blocking);
-        assert.isTrue(shell?.pendingRuntimeRequest?.userOnly);
-      }
-
-      const requestId = RuntimeRequestId.make(`request:${suffix}:async`);
-      yield* projectionStore.apply({
-        id: EventId.make(`event:${suffix}:async`),
-        type: "runtime-request.updated",
-        threadId,
-        runId,
-        nodeId,
-        driver,
-        occurredAt: now,
-        payload: {
-          id: requestId,
-          nodeId,
-          providerTurnId: null,
-          nativeRequestRef: null,
-          kind: "user_input",
-          status: "pending",
-          responseCapability: { type: "message" },
-          createdAt: DateTime.subtract(now, { seconds: 1 }),
-          resolvedAt: null,
-        },
-      });
-
-      for (const responseCapability of [
-        { type: "live", providerSessionId: ProviderSessionId.make("session:pending-secret") },
-        { type: "message" },
-      ] as const) {
-        for (const fresh of [true, false]) {
-          yield* projectionStore.apply({
-            id: EventId.make("event:" + suffix + ":fresh-" + fresh),
-            type: "runtime-request.updated",
-            threadId,
-            runId,
-            nodeId,
-            driver,
-            occurredAt: now,
-            payload: {
-              id: requestId,
-              nodeId,
-              providerTurnId: null,
-              nativeRequestRef: null,
-              kind: "user_input",
-              status: "pending",
-              responseCapability,
-              createdAt: fresh
-                ? DateTime.add(now, { seconds: 5 })
-                : DateTime.subtract(now, { seconds: 1 }),
-              resolvedAt: null,
-            },
-          });
-          for (const shell of [
-            (yield* projectionStore.getShellSnapshot()).threads.find(
-              (thread) => thread.id === threadId,
-            ),
-            ProjectionStore.threadShellFromProjection(
-              yield* projectionStore.getThreadProjection(threadId),
-            ),
-          ]) {
-            assert.equal(shell?.pendingRuntimeRequest?.id, fresh ? requestId : "secret:b");
-          }
+        const waitingSql = (yield* projectionStore.getShellSnapshot()).threads.find(
+          (candidate) => candidate.id === threadId,
+        );
+        const waitingMemory = ProjectionStore.threadShellFromProjection(
+          yield* projectionStore.getThreadProjection(threadId),
+        );
+        for (const shell of [waitingSql, waitingMemory]) {
+          assert.equal(shell?.pendingRuntimeRequest?.id, `secret:${suffix}`);
+          assert.isTrue(shell?.pendingRuntimeRequest?.blocking);
+          assert.isTrue(shell?.pendingRuntimeRequest?.userOnly);
         }
-      }
+        assert.deepEqual(yield* projectionStore.getSettlementCandidates(threadId), []);
 
-      for (const status of [
-        "preparing",
-        "starting",
-        "running",
-        "waiting",
-        "completed",
-        "rolled_back",
-      ]) {
-        yield* sql`
-          UPDATE orchestration_v2_projection_runs
-          SET status = ${status}, payload_json = json_set(payload_json, '$.status', ${status})
-          WHERE run_id = ${runId}
-        `;
-        const shell = yield* projectionStore.getShellSnapshot();
-        const thread = shell.threads.find((candidate) => candidate.id === threadId);
-        assert.isDefined(thread);
-        const projection = yield* projectionStore.getThreadProjection(threadId);
-        const memoryShell = ProjectionStore.threadShellFromProjection(projection);
-        const terminal = status === "completed" || status === "rolled_back";
-        assert.deepEqual(
-          [thread?.pendingRuntimeRequest?.id, memoryShell.pendingRuntimeRequest?.id],
-          terminal ? [requestId, requestId] : ["secret:b", "secret:b"],
+        const movedOnAt = DateTime.add(now, { seconds: 10 });
+        yield* projectionStore.apply({
+          id: EventId.make(`event:${suffix}:user-message`),
+          type: "message.updated",
+          threadId,
+          occurredAt: movedOnAt,
+          payload: {
+            id: MessageId.make(`message:${suffix}:follow-up`),
+            threadId,
+            runId: null,
+            nodeId: null,
+            createdBy: "user",
+            creationSource: "web",
+            role: "user",
+            text: "Never mind, continue without it",
+            attachments: [],
+            streaming: false,
+            createdAt: movedOnAt,
+            updatedAt: movedOnAt,
+          },
+        });
+
+        const clearedSql = (yield* projectionStore.getShellSnapshot()).threads.find(
+          (candidate) => candidate.id === threadId,
         );
-        assert.deepEqual(
-          [thread?.pendingRuntimeRequest?.blocking, memoryShell.pendingRuntimeRequest?.blocking],
-          terminal ? [false, false] : [true, true],
+        const clearedMemory = ProjectionStore.threadShellFromProjection(
+          yield* projectionStore.getThreadProjection(threadId),
         );
+        assert.isNull(clearedSql?.pendingRuntimeRequest);
+        assert.isNull(clearedMemory.pendingRuntimeRequest);
         assert.deepEqual(
-          [thread?.pendingRuntimeRequest?.userOnly, memoryShell.pendingRuntimeRequest?.userOnly],
-          terminal ? [undefined, undefined] : [true, true],
+          (yield* projectionStore.getSettlementCandidates(threadId)).map(
+            (candidate) => candidate.id,
+          ),
+          [threadId],
         );
-      }
-    }),
+      }),
   );
 
   it.effect("counts history inherited by fork shells, but not by side chats", () =>

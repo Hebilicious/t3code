@@ -3,6 +3,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
+  MessageId,
+  SECRET_REQUEST_UNSAVED_NOTE,
   ProjectId,
   type OrchestrationV2ServerCommand,
   SecretProviderId,
@@ -202,9 +204,18 @@ it.effect("a saved answer becomes a one-use ref, and the thread only learns it w
         secretStatus: "saved",
         url: "https://github.com/settings/tokens",
       });
-      assert.notInclude(Object.values(dispatched[0] as object).map(String), "ghp_secret");
+      assert.notInclude(JSON.stringify(dispatched), "ghp_secret");
 
       const ref = Option.getOrThrow(yield* service.savedRef({ threadId, turnItemId }));
+      assert.deepEqual((dispatched[0] as { wake?: unknown }).wake, {
+        messageId: MessageId.make(`message:secret-request:${turnItemId}`),
+        text: `The user saved "GitHub token". Use one-use secretRef \`${ref}\` with a T3 tool that accepts a secretRef (for example t3_mcp_server_update). The ref expires after 24 hours; you never see the secret value.`,
+        notification: {
+          source: { kind: "background_task" },
+          outcome: "completed",
+          summary: "Saved GitHub token",
+        },
+      });
       assert.equal(yield* service.consume({ ref, projectId }), "ghp_secret");
       assert.isFalse(valuesOf(stored).some((value) => value.includes("ghp_secret")));
       const again = yield* service.consume({ ref, projectId }).pipe(Effect.flip);
@@ -226,7 +237,9 @@ it.effect("a secret provider reference is read once and saved like a typed value
       });
       assert.include(dispatched[0] as object, { secretStatus: "saved" });
       assert.notInclude(JSON.stringify(dispatched), "fake://");
+      assert.notInclude(JSON.stringify(dispatched), "ghp_from_vault");
       const ref = Option.getOrThrow(yield* service.savedRef({ threadId, turnItemId }));
+      assert.include((dispatched[0] as { wake?: { text?: string } }).wake?.text ?? "", ref);
       assert.equal(yield* service.consume({ ref, projectId }), "ghp_from_vault");
     }),
   ),
@@ -259,6 +272,37 @@ it.effect(
   },
 );
 
+it.effect("a save that loses to the card closing deletes the value or file and says so", () =>
+  Effect.gen(function* () {
+    yield* withService(
+      ({ service, stored }) =>
+        Effect.gen(function* () {
+          const error = yield* service
+            .answer({ threadId, turnItemId, answer: { type: "save", secret: "ghp_secret" } })
+            .pipe(Effect.flip);
+          assert.equal(error.reason, "already_answered");
+          assert.isFalse(valuesOf(stored).some((value) => value.includes("ghp_secret")));
+        }),
+      { closedFirst: true },
+    );
+
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "secret-files-closed-" });
+    yield* withService(
+      ({ service }) =>
+        Effect.gen(function* () {
+          const error = yield* service
+            .answer({ threadId, turnItemId, answer: { type: "save", secret: "cf_secret" } })
+            .pipe(Effect.flip);
+          assert.equal(error.reason, "already_answered");
+          assert.deepEqual(yield* fs.readDirectory(path.join(directory, "files")), []);
+        }),
+      { delivery: "file", directory, closedFirst: true },
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.effect("a ref only works in the project it was entered for", () =>
   withService(({ service }) =>
     Effect.gen(function* () {
@@ -283,6 +327,15 @@ it.effect("declining stores nothing, and a request is answered once", () =>
       yield* service.answer({ threadId, turnItemId, answer: { type: "decline" } });
       assert.deepEqual(valuesOf(stored), []);
       assert.isTrue(Option.isNone(yield* service.savedRef({ threadId, turnItemId })));
+      assert.deepEqual((dispatched[0] as { wake?: unknown }).wake, {
+        messageId: MessageId.make(`message:secret-request:${turnItemId}`),
+        text: `The user declined the secret request for "GitHub token". ${SECRET_REQUEST_UNSAVED_NOTE.declined}`,
+        notification: {
+          source: { kind: "background_task" },
+          outcome: "cancelled",
+          summary: "Declined GitHub token",
+        },
+      });
       const late = yield* service
         .answer({ threadId, turnItemId, answer: { type: "save", secret: "ghp_secret" } })
         .pipe(Effect.flip);
@@ -358,19 +411,27 @@ it.effect("works in threads with long ids, such as a delegated subagent's", () =
   );
 });
 
-it.effect("refuses an answer once the agent that asked has stopped", () =>
-  withService(
-    ({ service, stored, dispatched }) =>
-      Effect.gen(function* () {
-        const late = yield* service
-          .answer({ threadId, turnItemId, answer: { type: "save", secret: "ghp_secret" } })
-          .pipe(Effect.flip);
-        assert.include(late.message, "has stopped");
-        assert.deepEqual(valuesOf(stored), []);
-        assert.equal(dispatched.length, 0);
-      }),
-    { runStatus: "completed" },
-  ),
+it.effect(
+  "accepts an answer after the originating run has completed, failed, or been interrupted",
+  () =>
+    Effect.forEach(["completed", "failed", "interrupted"] as const, (runStatus) =>
+      withService(
+        ({ service, dispatched }) =>
+          Effect.gen(function* () {
+            yield* service.answer({
+              threadId,
+              turnItemId,
+              answer: { type: "save", secret: "ghp_secret" },
+            });
+            assert.equal(dispatched.length, 1);
+            assert.include(dispatched[0] as object, { secretStatus: "saved" });
+            assert.isDefined((dispatched[0] as { wake?: unknown }).wake);
+            const ref = Option.getOrThrow(yield* service.savedRef({ threadId, turnItemId }));
+            assert.equal(yield* service.consume({ ref, projectId }), "ghp_secret");
+          }),
+        { runStatus },
+      ),
+    ),
 );
 
 const SECRET_FILE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -388,8 +449,11 @@ it.effect("a file request moves its value to an owner-only file, once", () =>
             turnItemId,
             answer: { type: "save", secret: "cf_token'$(id)" },
           });
+          assert.deepEqual(valuesOf(stored), []);
           assert.include(dispatched[0] as object, { secretStatus: "saved", delivery: "file" });
+          assert.notInclude(JSON.stringify(dispatched), "cf_token");
           const file = singleFile(yield* service.saveToFile({ threadId, turnItemId }));
+          assert.include((dispatched[0] as { wake?: { text?: string } }).wake?.text ?? "", file);
           assert.equal(yield* fs.readFileString(file), "cf_token'$(id)");
           assert.deepEqual(valuesOf(stored), []);
           if ((yield* HostProcess.Platform) !== "win32") {
@@ -419,6 +483,7 @@ it.effect("a file request moves its value to an owner-only file, once", () =>
 it.effect("a fields request keeps each value apart and delivers one file per field", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: "secret-files-test-" });
     yield* withService(
       ({ service, stored, dispatched }) =>
@@ -434,10 +499,11 @@ it.effect("a fields request keeps each value apart and delivers one file per fie
             assert.equal((yield* wrong.pipe(Effect.flip)).reason, "fields_mismatch");
           }
           assert.deepEqual(valuesOf(stored), []);
-          // A failed record removes every field's value, not just the first.
+          // A failed record removes every field's written file, not just the first.
           const failed = yield* answer({ email: "qa@acme.dev", password: "pw" }).pipe(Effect.flip);
           assert.equal(failed.reason, "record_failed");
           assert.deepEqual(valuesOf(stored), []);
+          assert.deepEqual(yield* fs.readDirectory(path.join(directory, "files")), []);
 
           yield* answer({ email: "qa@acme.dev", password: "hunter2" });
           assert.include(dispatched[0] as object, { secretStatus: "saved", delivery: "file" });
@@ -446,10 +512,14 @@ it.effect("a fields request keeps each value apart and delivers one file per fie
             { name: "password", label: "Password" },
           ]);
           assert.notInclude(JSON.stringify(dispatched), "hunter2");
+          assert.notInclude(JSON.stringify(dispatched), "qa@acme.dev");
           const saved = yield* service.saveToFile({ threadId, turnItemId });
           assert.isTrue("files" in saved);
           const files = "files" in saved ? saved.files : {};
           assert.deepEqual(Object.keys(files), ["email", "password"]);
+          const wakeText = (dispatched[0] as { wake?: { text?: string } }).wake?.text ?? "";
+          assert.include(wakeText, files.email ?? "");
+          assert.include(wakeText, files.password ?? "");
           assert.equal(yield* fs.readFileString(files.email ?? ""), "qa@acme.dev");
           assert.equal(yield* fs.readFileString(files.password ?? ""), "hunter2");
           assert.deepEqual(valuesOf(stored), []);
@@ -463,6 +533,67 @@ it.effect("a fields request keeps each value apart and delivers one file per fie
           { name: "password", label: "Password" },
         ],
       },
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a failed file write leaves the card pending so the answer can retry", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "secret-files-test-" });
+    const fields = [
+      { name: "email", label: "Email" },
+      { name: "password", label: "Password" },
+    ] as const;
+    const passwordFile = yield* withService(
+      ({ service }) =>
+        Effect.gen(function* () {
+          yield* service.answer({
+            threadId,
+            turnItemId,
+            answer: { type: "save", values: { email: "a@acme.dev", password: "pw" } },
+          });
+          const saved = yield* service.saveToFile({ threadId, turnItemId });
+          return "files" in saved ? saved.files.password! : assert.fail("expected files");
+        }),
+      { delivery: "file", directory, fields },
+    );
+    const filesDir = path.join(directory, "files");
+    yield* fs.remove(filesDir, { recursive: true });
+    // A non-empty directory where the second field's partial file goes makes the write fail.
+    const partial = `${passwordFile}.partial`;
+    yield* fs.makeDirectory(path.join(partial, "block"), { recursive: true });
+
+    yield* withService(
+      ({ service, dispatched }) =>
+        Effect.gen(function* () {
+          const failed = yield* service
+            .answer({
+              threadId,
+              turnItemId,
+              answer: { type: "save", values: { email: "a@acme.dev", password: "pw" } },
+            })
+            .pipe(Effect.flip);
+          assert.equal(failed.reason, "store_failed");
+          assert.deepEqual(dispatched, []);
+          // Field 1's file was removed when field 2 failed.
+          assert.deepEqual(yield* fs.readDirectory(filesDir), [path.basename(partial)]);
+
+          yield* fs.remove(partial, { recursive: true });
+          yield* service.answer({
+            threadId,
+            turnItemId,
+            answer: { type: "save", values: { email: "a@acme.dev", password: "pw" } },
+          });
+          assert.lengthOf(dispatched, 1);
+          const saved = yield* service.saveToFile({ threadId, turnItemId });
+          assert.equal(
+            yield* fs.readFileString("files" in saved ? (saved.files.password ?? "") : ""),
+            "pw",
+          );
+        }),
+      { delivery: "file", directory, fields },
     );
   }).pipe(Effect.provide(NodeServices.layer)),
 );

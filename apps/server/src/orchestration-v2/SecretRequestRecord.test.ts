@@ -1,9 +1,35 @@
-import { assert, it } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import { subagentUserWait } from "@t3tools/shared/agentAwareness";
+import * as Context from "effect/Context";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../config.ts";
+import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
+import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import * as EventSink from "./EventSink.ts";
+import * as ThreadLaunchService from "./ThreadLaunchService.ts";
+import * as ThreadManagementService from "./ThreadManagementService.ts";
+import { assert, expect, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
+  ORCHESTRATOR_MCP_PENDING_SECRET_NEXT,
+  type OrchestrationV2ThreadProjection,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -13,6 +39,8 @@ import {
   RunAttemptId,
   RunId,
   ScheduledTaskId,
+  SECRET_REQUEST_UNSAVED_NOTE,
+  SecretRef,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -368,6 +396,596 @@ it.effect("closes a secret card recorded under an earlier root after a steering 
     );
     assert.match(String((stale as { cause?: unknown }).cause ?? ""), /is not the root of run/);
   }).pipe(Effect.provide(layerTest)),
+);
+
+const buildSecretHarness = Effect.fn("SecretRequestRecord.buildSecretHarness")(function* () {
+  const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+  const layerDatabase = Layer.succeedContext(database);
+  const layerConfig = ServerConfig.layerTest(process.cwd(), { prefix: "t3-secret-record-" }).pipe(
+    Layer.provide(NodeServices.layer),
+  );
+  const layerOrchestrator = Layer.mergeAll(
+    layerDatabase,
+    ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer), Layer.provide(layerDatabase)),
+    EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
+    ProviderReplayHarness.layerWithRegistry(
+      { name: "secret-request-e2e" },
+      ProviderAdapterRegistry.layerFromAdapters([adapter]),
+      { databaseLayer: layerDatabase, runEffectWorker: false },
+    ),
+  );
+  const layerThreads = ThreadManagementService.layer.pipe(
+    Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
+    Layer.provideMerge(Layer.merge(layerOrchestrator, ServerSettings.layerTest())),
+  );
+  const layerSecrets = SecretRequests.layer.pipe(
+    Layer.provideMerge(
+      ServerSecretStore.layer.pipe(
+        Layer.provide(layerConfig),
+        Layer.provide(NodeServices.layer),
+        Layer.provide(NodeCrypto.layer),
+      ),
+    ),
+    Layer.provide(
+      SecretResolver.layer({ drivers: [], secretProviders: Effect.succeed({}) }).pipe(
+        Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+    Layer.provideMerge(layerThreads),
+    Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+  );
+  const layerMcp = OrchestratorMcpService.layer.pipe(
+    Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
+    Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+    Layer.provide(
+      Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+    ),
+    Layer.provide(Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone })),
+    Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
+    Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
+    Layer.provide(ProviderAdapterRegistry.layerFromAdapters([adapter])),
+    Layer.provideMerge(layerSecrets),
+    Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+    Layer.fresh,
+  );
+  const services = yield* Layer.build(layerMcp);
+  return {
+    mcp: Context.get(services, OrchestratorMcpService.OrchestratorMcpService),
+    secretRequests: Context.get(services, SecretRequests.SecretRequests),
+    secretStore: Context.get(services, ServerSecretStore.ServerSecretStore),
+    orchestrator: Context.get(services, Orchestrator.OrchestratorV2),
+    projections: Context.get(services, ProjectionStore.ProjectionStoreV2),
+    sink: Context.get(services, EventSink.EventSinkV2),
+    sql: Context.get(database, SqlClient.SqlClient),
+    fs: Context.get(services, FileSystem.FileSystem),
+    path: Context.get(services, Path.Path),
+  };
+});
+
+type SecretHarness = Effect.Success<ReturnType<typeof buildSecretHarness>>;
+
+const scopeFor = (targetThreadId: ThreadId): McpInvocationContext.McpInvocationScope => ({
+  environmentId: EnvironmentId.make("environment:secret-record-e2e"),
+  requestNamespace: `provider-session:${targetThreadId}`,
+  thread: {
+    threadId: targetThreadId,
+    providerSessionId: `provider-session:${targetThreadId}`,
+    providerInstanceId: instanceId,
+  },
+  client: undefined,
+  capabilities: new Set(["orchestration"]),
+  issuedAt: 1,
+});
+
+const seedRunningThread = Effect.fn("SecretRequestRecord.seedRunningThread")(function* (
+  h: SecretHarness,
+  targetThreadId: ThreadId,
+  targetProjectId = projectId,
+) {
+  const startedAt = yield* DateTime.now;
+  yield* h.orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make(`command:create:${targetThreadId}`),
+    threadId: targetThreadId,
+    projectId: targetProjectId,
+    title: `Thread ${targetThreadId}`,
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    createdBy: "user",
+    creationSource: "web",
+  });
+  yield* h.orchestrator.dispatch({
+    type: "message.dispatch",
+    commandId: CommandId.make(`command:start:${targetThreadId}`),
+    threadId: targetThreadId,
+    messageId: MessageId.make(`message:start:${targetThreadId}`),
+    text: "Need user secret to continue",
+    attachments: [],
+    dispatchMode: { type: "start_immediately" },
+    createdBy: "user",
+    creationSource: "web",
+  });
+  const projection = yield* h.orchestrator.getThreadProjection(targetThreadId);
+  const activeRun = projection.runs[0]!;
+  yield* h.sink.write({
+    commandId: CommandId.make(`command:running:${targetThreadId}`),
+    events: [
+      {
+        id: EventId.make(`event:running:${targetThreadId}`),
+        type: "run.updated",
+        threadId: targetThreadId,
+        runId: activeRun.id,
+        ...(activeRun.rootNodeId === null ? {} : { nodeId: activeRun.rootNodeId }),
+        providerInstanceId: instanceId,
+        occurredAt: startedAt,
+        payload: { ...activeRun, status: "running", startedAt },
+      },
+    ],
+  });
+  return activeRun;
+});
+
+const completeRun = Effect.fn("SecretRequestRecord.completeRun")(function* (
+  h: SecretHarness,
+  targetThreadId: ThreadId,
+  targetRunId: RunId,
+) {
+  const completedAt = yield* DateTime.now;
+  const projection = yield* h.orchestrator.getThreadProjection(targetThreadId);
+  const targetRun = projection.runs.find((candidate) => candidate.id === targetRunId)!;
+  yield* h.sink.write({
+    commandId: CommandId.make(`command:complete:${targetRunId}`),
+    events: [
+      {
+        id: EventId.make(`event:complete:${targetRunId}`),
+        type: "run.updated",
+        threadId: targetThreadId,
+        runId: targetRunId,
+        ...(targetRun.rootNodeId === null ? {} : { nodeId: targetRun.rootNodeId }),
+        providerInstanceId: instanceId,
+        occurredAt: completedAt,
+        payload: { ...targetRun, status: "completed", completedAt },
+      },
+    ],
+  });
+});
+
+const storedSqliteText = Effect.fn("SecretRequestRecord.storedSqliteText")(function* (
+  h: SecretHarness,
+) {
+  const tables = yield* h.sql<{ readonly name: string }>`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+  `;
+  const rows = yield* Effect.forEach(tables, ({ name }) =>
+    h.sql.unsafe<Record<string, unknown>>(`SELECT * FROM "${name}"`),
+  );
+  const text = rows
+    .flat()
+    .map((row) => JSON.stringify(row))
+    .join("\n");
+  expect(text).toContain("secret_request");
+  return text;
+});
+
+const secretNotifications = (projection: OrchestrationV2ThreadProjection) => ({
+  messages: projection.messages.filter((message) => message.notification !== undefined),
+  items: projection.turnItems.filter((item) => item.type === "notification"),
+});
+
+it.live.each([
+  {
+    name: "secretRef",
+    request: {
+      label: "GitHub token",
+      reason: "Publishes the release.",
+      clientRequestId: "wake-secret-ref",
+    },
+    answer: { type: "save" as const, secret: "ghp_super_secret_wake_token" },
+    leakedStrings: ["ghp_super_secret_wake_token"],
+  },
+  {
+    name: "single file delivery",
+    request: {
+      label: "Deploy passphrase",
+      reason: "Decrypts the bundle.",
+      delivery: "file" as const,
+      clientRequestId: "wake-file-single",
+    },
+    answer: { type: "save" as const, secret: "correct-horse-battery-passphrase" },
+    leakedStrings: ["correct-horse-battery-passphrase"],
+  },
+  {
+    name: "multi-field file delivery",
+    request: {
+      label: "Staging credentials",
+      reason: "Signs into staging.",
+      fields: [
+        { name: "email", label: "Email", secret: false },
+        { name: "password", label: "Password" },
+      ],
+      clientRequestId: "wake-file-fields",
+    },
+    answer: {
+      type: "save" as const,
+      values: { email: "qa-secret-user@example.test", password: "qa-super-secret-password" },
+    },
+    leakedStrings: ["qa-secret-user@example.test", "qa-super-secret-password"],
+  },
+])("wakes a completed thread on $name without leaking secrets to SQLite", (scenario) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const h = yield* buildSecretHarness();
+      const targetThreadId = ThreadId.make(`thread:wake:${scenario.request.clientRequestId}`);
+      const firstRun = yield* seedRunningThread(h, targetThreadId);
+
+      const asked = yield* h.mcp.requestSecret(scopeFor(targetThreadId), scenario.request);
+      expect(asked).toMatchObject({
+        status: "pending",
+        next: ORCHESTRATOR_MCP_PENDING_SECRET_NEXT,
+      });
+      if (asked.status !== "pending") return;
+      const cardId = TurnItemId.make(asked.turnItemId);
+
+      yield* completeRun(h, targetThreadId, firstRun.id);
+
+      const waitingSqlShell = yield* h.orchestrator.getThreadShell(targetThreadId);
+      const waitingProjection = yield* h.orchestrator.getThreadProjection(targetThreadId);
+      const waitingMemoryShell = ProjectionStore.threadShellFromProjection(waitingProjection);
+      for (const shell of [waitingSqlShell, waitingMemoryShell]) {
+        expect(shell?.pendingRuntimeRequest).toMatchObject({
+          id: cardId,
+          kind: "user_input",
+          blocking: true,
+          userOnly: true,
+        });
+      }
+      expect(yield* h.projections.getSettlementCandidates(targetThreadId)).toEqual([]);
+
+      yield* h.secretRequests.answer({
+        threadId: targetThreadId,
+        turnItemId: cardId,
+        answer: scenario.answer,
+      });
+
+      const afterProjection = yield* h.orchestrator.getThreadProjection(targetThreadId);
+      const card = afterProjection.turnItems.find((item) => item.id === cardId);
+      expect(card).toMatchObject({
+        type: "secret_request",
+        status: "completed",
+        secretStatus: "saved",
+      });
+      expect(
+        (yield* h.orchestrator.getThreadShell(targetThreadId))?.pendingRuntimeRequest,
+      ).toBeNull();
+      expect(
+        ProjectionStore.threadShellFromProjection(afterProjection).pendingRuntimeRequest,
+      ).toBeNull();
+
+      expect(afterProjection.runs.length).toBe(2);
+      const wakeRun = afterProjection.runs.find((run) => run.ordinal === 2)!;
+      const { messages, items } = secretNotifications(afterProjection);
+      expect(messages).toHaveLength(1);
+      expect(items).toHaveLength(1);
+      const wakeMessage = messages[0]!;
+      expect(wakeMessage.runId).toBe(wakeRun.id);
+      expect(wakeMessage.notification).toMatchObject({
+        source: { kind: "background_task" },
+        outcome: "completed",
+      });
+
+      if (scenario.name === "secretRef") {
+        const refMatch = /secret-ref:[0-9a-f]{32}/.exec(wakeMessage.text);
+        expect(refMatch).not.toBeNull();
+        const ref = SecretRef.make(refMatch![0]);
+        expect(yield* h.secretRequests.consume({ ref, projectId })).toBe(
+          (scenario.answer as { readonly secret: string }).secret,
+        );
+        const reuse = yield* Effect.flip(h.secretRequests.consume({ ref, projectId }));
+        expect(reuse.reason).toBe("ref_unavailable");
+      } else if (scenario.name === "single file delivery") {
+        const pathMatch = /`([^`]+)`/.exec(wakeMessage.text);
+        expect(pathMatch).not.toBeNull();
+        const filePath = pathMatch![1]!;
+        const stat = yield* h.fs.stat(filePath);
+        const dirStat = yield* h.fs.stat(h.path.dirname(filePath));
+        expect(stat.mode & 0o777).toBe(0o600);
+        expect(dirStat.mode & 0o777).toBe(0o700);
+        expect(yield* h.fs.readFileString(filePath)).toBe(
+          (scenario.answer as { readonly secret: string }).secret,
+        );
+      } else {
+        const expectedValues = (
+          scenario.answer as { readonly values: Readonly<Record<string, string>> }
+        ).values;
+        for (const [name, expected] of Object.entries(expectedValues)) {
+          const fieldMatch = new RegExp(`- ${name}: \`([^\`]+)\``).exec(wakeMessage.text);
+          expect(fieldMatch).not.toBeNull();
+          const filePath = fieldMatch![1]!;
+          const stat = yield* h.fs.stat(filePath);
+          expect(stat.mode & 0o777).toBe(0o600);
+          expect(yield* h.fs.readFileString(filePath)).toBe(expected);
+        }
+      }
+
+      const sqliteDump = yield* storedSqliteText(h);
+      for (const secretValue of scenario.leakedStrings) {
+        expect(sqliteDump).not.toContain(secretValue);
+      }
+    }),
+  ),
+);
+
+it.live("wakes a completed thread when the user declines a pending secret card", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const h = yield* buildSecretHarness();
+      const targetThreadId = ThreadId.make("thread:wake:declined");
+      const firstRun = yield* seedRunningThread(h, targetThreadId);
+
+      const asked = yield* h.mcp.requestSecret(scopeFor(targetThreadId), {
+        label: "Deploy key",
+        reason: "Not strictly needed.",
+        clientRequestId: "wake-declined",
+      });
+      if (asked.status !== "pending") return assert.fail("expected pending secret card");
+      const cardId = TurnItemId.make(asked.turnItemId);
+
+      yield* completeRun(h, targetThreadId, firstRun.id);
+      yield* h.secretRequests.answer({
+        threadId: targetThreadId,
+        turnItemId: cardId,
+        answer: { type: "decline" },
+      });
+
+      const projection = yield* h.orchestrator.getThreadProjection(targetThreadId);
+      expect(projection.turnItems.find((item) => item.id === cardId)).toMatchObject({
+        type: "secret_request",
+        status: "cancelled",
+        secretStatus: "declined",
+      });
+      expect(projection.runs).toHaveLength(2);
+      const { messages } = secretNotifications(projection);
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.notification).toMatchObject({
+        source: { kind: "background_task" },
+        outcome: "cancelled",
+      });
+      expect(messages[0]?.text).toContain(SECRET_REQUEST_UNSAVED_NOTE.declined);
+    }),
+  ),
+);
+
+it.live("queues the secret wake behind an active running turn", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const h = yield* buildSecretHarness();
+      const targetThreadId = ThreadId.make("thread:wake:while-running");
+      const firstRun = yield* seedRunningThread(h, targetThreadId);
+
+      const input = {
+        label: "Signing token",
+        reason: "Signs the package.",
+        clientRequestId: "wake-while-running",
+      };
+      const asked = yield* h.mcp.requestSecret(scopeFor(targetThreadId), input);
+      if (asked.status !== "pending") return assert.fail("expected pending secret card");
+      const cardId = TurnItemId.make(asked.turnItemId);
+
+      yield* h.secretRequests.answer({
+        threadId: targetThreadId,
+        turnItemId: cardId,
+        answer: { type: "save", secret: "active-turn-secret" },
+      });
+
+      const projection = yield* h.orchestrator.getThreadProjection(targetThreadId);
+      const activeRunAfter = projection.runs.find((run) => run.id === firstRun.id);
+      const queuedRun = projection.runs.find((run) => run.ordinal === 2);
+      expect(activeRunAfter?.status).toBe("running");
+      expect(queuedRun?.status).toBe("queued");
+      const { messages } = secretNotifications(projection);
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.runId).toBe(queuedRun?.id);
+      expect(messages[0]?.notification?.outcome).toBe("completed");
+
+      const retry = yield* h.mcp.requestSecret(scopeFor(targetThreadId), input);
+      expect(retry.status).toBe("saved");
+      if (retry.status !== "saved" || !("secretRef" in retry)) {
+        return assert.fail("expected saved secretRef on idempotent retry");
+      }
+      expect(yield* h.secretRequests.consume({ ref: retry.secretRef, projectId })).toBe(
+        "active-turn-secret",
+      );
+    }),
+  ),
+);
+
+it.live.each(["thread.stop", "thread.archive", "thread.settle"] as const)(
+  "%s closes open pending secret cards without waking and rejects later answers",
+  (action) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const h = yield* buildSecretHarness();
+        const targetThreadId = ThreadId.make(`thread:reverse:${action}`);
+        const firstRun = yield* seedRunningThread(h, targetThreadId);
+
+        const asked = yield* h.mcp.requestSecret(scopeFor(targetThreadId), {
+          label: "Registry password",
+          reason: "Uploads artifacts.",
+          delivery: "file",
+          clientRequestId: `reverse-${action}`,
+        });
+        if (asked.status !== "pending") return assert.fail("expected pending secret card");
+        const cardId = TurnItemId.make(asked.turnItemId);
+
+        if (action !== "thread.stop") {
+          yield* completeRun(h, targetThreadId, firstRun.id);
+        }
+
+        if (action === "thread.stop") {
+          yield* h.orchestrator.dispatch({
+            type: "thread.stop",
+            commandId: CommandId.make(`command:stop:${targetThreadId}`),
+            threadId: targetThreadId,
+          });
+        } else if (action === "thread.archive") {
+          yield* h.orchestrator.dispatch({
+            type: "thread.archive",
+            commandId: CommandId.make(`command:archive:${targetThreadId}`),
+            threadId: targetThreadId,
+          });
+        } else {
+          yield* h.orchestrator.dispatch({
+            type: "thread.settle",
+            commandId: CommandId.make(`command:settle:${targetThreadId}`),
+            threadId: targetThreadId,
+          });
+        }
+
+        const projection = yield* h.orchestrator.getThreadProjection(targetThreadId);
+        expect(projection.turnItems.find((item) => item.id === cardId)).toMatchObject({
+          type: "secret_request",
+          status: "cancelled",
+          secretStatus: "cancelled",
+        });
+        expect(secretNotifications(projection).messages).toEqual([]);
+        if (action !== "thread.archive") {
+          expect(
+            (yield* h.orchestrator.getThreadShell(targetThreadId))?.pendingRuntimeRequest,
+          ).toBeNull();
+        }
+
+        const lateAnswer = yield* Effect.flip(
+          h.secretRequests.answer({
+            threadId: targetThreadId,
+            turnItemId: cardId,
+            answer: { type: "save", secret: "too-late-secret" },
+          }),
+        );
+        expect(lateAnswer.reason).toBe("already_answered");
+
+        const filesDir = h.path.join(h.secretStore.directory!, "files");
+        if (yield* h.fs.exists(filesDir)) {
+          expect(yield* h.fs.readDirectory(filesDir)).toEqual([]);
+        }
+        expect(
+          yield* h.secretRequests.savedRef({ threadId: targetThreadId, turnItemId: cardId }),
+        ).toEqual(Option.none());
+
+        if (action === "thread.settle") {
+          const lateRecord = yield* Effect.flip(
+            h.orchestrator.dispatch({
+              type: "secret_request.record",
+              commandId: CommandId.make(`command:late-record:${targetThreadId}`),
+              threadId: targetThreadId,
+              runId: firstRun.id,
+              nodeId: firstRun.rootNodeId!,
+              turnItemId: TurnItemId.make(`turn-item:late:${action}`),
+              label: "Late credential",
+              reason: "Should fail on completed run.",
+              secretStatus: "pending",
+            }),
+          );
+          expect(String((lateRecord as { cause?: unknown }).cause ?? "")).toMatch(/is not active/);
+        }
+      }),
+    ),
+);
+
+it.live(
+  "starts a parent subagent follow-up when a completed subagent secret card is answered",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const h = yield* buildSecretHarness();
+        const parentThread = ThreadId.make("thread:secret-parent");
+        const parentRun = yield* seedRunningThread(h, parentThread);
+
+        yield* h.orchestrator.dispatch({
+          type: "delegated_task.request",
+          commandId: CommandId.make("command:delegate:secret-child"),
+          parentThreadId: parentThread,
+          parentRunId: parentRun.id,
+          parentNodeId: parentRun.rootNodeId!,
+          task: "Configure staging credentials",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        const parentProjectionBefore = yield* h.orchestrator.getThreadProjection(parentThread);
+        const originalTask = parentProjectionBefore.subagents[0]!;
+        const childThread = originalTask.childThreadId!;
+        const initialChildRun = (yield* h.orchestrator.getThreadProjection(childThread)).runs[0]!;
+
+        const asked = yield* h.mcp.requestSecret(scopeFor(childThread), {
+          label: "Staging API token",
+          reason: "Runs smoke tests on staging.",
+          clientRequestId: "child-secret",
+        });
+        if (asked.status !== "pending") return assert.fail("expected pending child secret card");
+        const cardId = TurnItemId.make(asked.turnItemId);
+
+        // Child finishes its turn with the secret card left pending; original task reports completion.
+        yield* completeRun(h, childThread, initialChildRun.id);
+        const finishedAt = yield* DateTime.now;
+        yield* h.sink.write({
+          commandId: CommandId.make("command:complete:original-subagent"),
+          events: [
+            {
+              id: EventId.make("event:complete:original-subagent"),
+              type: "subagent.updated",
+              threadId: parentThread,
+              runId: parentRun.id,
+              nodeId: originalTask.id,
+              driver: originalTask.driver,
+              providerInstanceId: instanceId,
+              occurredAt: finishedAt,
+              payload: {
+                ...originalTask,
+                status: "completed",
+                result: "Opened the staging API token request for the user.",
+                completedAt: finishedAt,
+                updatedAt: finishedAt,
+              },
+            },
+          ],
+        });
+
+        const pendingChildShell = yield* h.orchestrator.getThreadShell(childThread);
+        expect(pendingChildShell?.pendingRuntimeRequest).toMatchObject({
+          id: cardId,
+          kind: "user_input",
+          blocking: true,
+          userOnly: true,
+        });
+        expect(subagentUserWait(pendingChildShell!)).not.toBeNull();
+
+        yield* h.secretRequests.answer({
+          threadId: childThread,
+          turnItemId: cardId,
+          answer: { type: "save", secret: "child-subagent-secret" },
+        });
+
+        const childAfter = yield* h.orchestrator.getThreadProjection(childThread);
+        const wakeRun = childAfter.runs.find((run) => run.ordinal === 2)!;
+        expect(wakeRun).toBeDefined();
+        expect(wakeRun.delegatedTaskId).toBeDefined();
+        expect(secretNotifications(childAfter).messages).toHaveLength(1);
+
+        const parentAfter = yield* h.orchestrator.getThreadProjection(parentThread);
+        const followupTask = parentAfter.subagents.find(
+          (task) => task.id === wakeRun.delegatedTaskId,
+        );
+        expect(followupTask).toBeDefined();
+        expect(followupTask?.id).not.toBe(originalTask.id);
+        expect(followupTask?.childThreadId).toBe(childThread);
+        expect(followupTask?.result).toBeNull();
+      }),
+    ),
 );
 
 it.effect(

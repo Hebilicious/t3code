@@ -2071,23 +2071,24 @@ function secretRequestAsPendingInput(
 }
 
 /**
- * A secret card is answered while its agent waits in the run. A link card's
- * agent asked without waiting, so the card waits on the user after its run,
- * until the user writes in the thread again or a later run completes, either of
- * which moves past it. The shell SQL checks the later run in its link queries.
+ * A secret or link card can outlive its run when its agent asks without
+ * waiting, so it waits on the user until answered, the user writes in the
+ * thread again, or a later run completes, any of which moves past it.
+ * The shell SQL checks the later run in its card queries.
  */
 const waitsOnUser = (
   item: OrchestrationV2TurnItem,
-  liveRunIds: ReadonlySet<RunId>,
+  rolledBackRunIds: ReadonlySet<RunId>,
   latestUserAuthoredMessageAt: DateTime.Utc | null,
   latestCompletedRunRequestedAt: DateTime.Utc | null,
 ) =>
-  (item.type === "link_request" &&
-    linkCardStillAsks(item, latestUserAuthoredMessageAt) &&
-    linkCardStillAsks(item, latestCompletedRunRequestedAt)) ||
-  (item.type === "secret_request" && item.runId !== null && liveRunIds.has(item.runId));
+  (item.type === "link_request" ||
+    (item.type === "secret_request" &&
+      (item.runId === null || !rolledBackRunIds.has(item.runId)))) &&
+  cardStillAsks(item, latestUserAuthoredMessageAt) &&
+  cardStillAsks(item, latestCompletedRunRequestedAt);
 
-const linkCardStillAsks = (item: OrchestrationV2TurnItem, movedOnAt: DateTime.Utc | null) =>
+const cardStillAsks = (item: OrchestrationV2TurnItem, movedOnAt: DateTime.Utc | null) =>
   movedOnAt === null || !DateTime.isGreaterThan(movedOnAt, item.startedAt ?? item.updatedAt);
 
 /**
@@ -2125,7 +2126,9 @@ export function threadShellFromProjection(
   const activityRun =
     runs.filter(isActivityRunForShell).toSorted((left, right) => right.ordinal - left.ordinal)[0] ??
     null;
-  const liveRunIds = new Set(runs.filter(isActivityRunForShell).map((run) => run.id));
+  const rolledBackRunIds = new Set(
+    projection.runs.filter((run) => run.status === "rolled_back").map((run) => run.id),
+  );
   const runlessWork =
     activityRun === null && isProviderNativeSubagentThread(projection.thread)
       ? (projection.nodes.findLast((node) => node.kind === "root_turn" && node.runId === null) ??
@@ -2167,7 +2170,7 @@ export function threadShellFromProjection(
             item.status === "waiting" &&
             waitsOnUser(
               item,
-              liveRunIds,
+              rolledBackRunIds,
               latestUserAuthoredMessageAt,
               latestCompletedRunRequestedAt,
             ),
@@ -10700,17 +10703,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ) AS pending_request_payload_json,
               (
                 SELECT secret.payload_json
-                -- Keep runs outermost and read only live items, so a running run's settled
-                -- history is never fetched. The status IN term must match active_run_idx exactly.
-                FROM orchestration_v2_projection_runs r
-                  INDEXED BY orchestration_v2_projection_runs_thread_status_idx
-                CROSS JOIN orchestration_v2_projection_turn_items secret
-                  INDEXED BY orchestration_v2_projection_turn_items_active_run_idx
-                WHERE r.thread_id = t.thread_id
-                  AND r.status IN ('preparing', 'starting', 'running', 'waiting')
-                  AND secret.thread_id = t.thread_id AND secret.run_id = r.run_id
-                  AND secret.status IN ('pending', 'running', 'waiting')
+                FROM orchestration_v2_projection_turn_items secret
+                  INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+                WHERE secret.thread_id = t.thread_id
                   AND secret.type = 'secret_request' AND secret.status = 'waiting'
+                  AND (
+                    secret.run_id IS NULL
+                    OR NOT EXISTS (
+                      SELECT 1 FROM orchestration_v2_projection_runs own
+                      WHERE own.run_id = secret.run_id AND own.status = 'rolled_back'
+                    )
+                  )
+                  -- cardStillAsks: a later completed run has moved past the card.
+                  AND NOT EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_runs later
+                    WHERE later.thread_id = t.thread_id AND later.status = 'completed'
+                      AND later.requested_at > COALESCE(
+                        json_extract(secret.payload_json, '$.startedAt'), secret.updated_at
+                      )
+                      AND NOT ${isSilentShellRun("later")}
+                  )
                 ORDER BY secret.updated_at DESC, secret.turn_item_id DESC
                 LIMIT 1
               ) AS pending_secret_request_payload_json,
@@ -11194,6 +11206,38 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       )
                   )
               )
+              AND NOT EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_turn_items secret
+                  INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+                WHERE secret.thread_id = t.thread_id
+                  AND secret.type = 'secret_request' AND secret.status = 'waiting'
+                  AND (
+                    secret.run_id IS NULL
+                    OR NOT EXISTS (
+                      SELECT 1 FROM orchestration_v2_projection_runs own
+                      WHERE own.run_id = secret.run_id AND own.status = 'rolled_back'
+                    )
+                  )
+                  -- cardStillAsks: once the user writes or a later run completes after the
+                  -- card, it stops asking.
+                  AND NOT EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_runs later
+                    WHERE later.thread_id = t.thread_id AND later.status = 'completed'
+                      AND later.requested_at > COALESCE(
+                        json_extract(secret.payload_json, '$.startedAt'), secret.updated_at
+                      )
+                      AND NOT ${isSilentShellRun("later")}
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_messages message
+                    WHERE message.thread_id = t.thread_id AND message.role = 'user'
+                      AND json_extract(message.payload_json, '$.createdBy') = 'user'
+                      AND NOT ${isIdleCompactionMessage("message")}
+                      AND message.updated_at > COALESCE(
+                        json_extract(secret.payload_json, '$.startedAt'), secret.updated_at
+                      )
+                  )
+              )
             ORDER BY t.updated_at ASC, t.thread_id ASC
           `;
             if (rows.length === 0) return [];
@@ -11420,7 +11464,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           .filter((item) => item !== null)
           .filter(
             (item) =>
-              item.type !== "link_request" || linkCardStillAsks(item, latestUserAuthoredMessageAt),
+              (item.type !== "link_request" && item.type !== "secret_request") ||
+              cardStillAsks(item, latestUserAuthoredMessageAt),
           );
         let pendingRuntimeRequest =
           row.pending_request_payload_json !== null
@@ -11803,6 +11848,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       OR t.thread_id IN (
         SELECT link_request.thread_id FROM orchestration_v2_projection_turn_items link_request
         WHERE link_request.type = 'link_request' AND link_request.status = 'waiting'
+      )
+      OR EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_turn_items secret_request
+          INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+        WHERE secret_request.thread_id = t.thread_id
+          AND secret_request.type = 'secret_request' AND secret_request.status = 'waiting'
       )
       -- A provider-native subagent's live runless root turn, as runlessWorkShellColumn reads it.
       OR t.thread_id IN (

@@ -6473,7 +6473,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     if (command.type === "thread.archive" || command.type === "thread.settle") {
-      yield* closePendingLinkRequests({ command, events, threadId: command.threadId, now });
+      yield* closePendingUserRequestCards({ command, events, threadId: command.threadId, now });
     }
 
     if (liveSessions.length > 0) {
@@ -12257,6 +12257,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     function* (
       command: Extract<OrchestrationV2InternalCommand, { readonly type: "secret_request.record" }>,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+      effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     ) {
       const projection = yield* projectionStore
         .getRunCardRecords(command.threadId, command.runId, command.nodeId, "secret_request")
@@ -12281,6 +12282,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           commandType: command.type,
           cause: `Node ${command.nodeId} is not the root of run ${command.runId}.`,
+        });
+      }
+      if (
+        existing === undefined &&
+        (!isActiveRun(run) || (yield* stopReachedRun(command, command.threadId, run.id)))
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Run ${command.runId} is not active.`,
         });
       }
       if (existing !== undefined && existing.type !== "secret_request") {
@@ -12343,7 +12354,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           };
       if (
         !unchanged &&
-        command.secretStatus === "saved" &&
+        (command.secretStatus === "saved" || command.secretStatus === "declined") &&
         projection.thread.snoozedUntil != null
       ) {
         yield* emit(
@@ -12369,6 +12380,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: turnItem,
       });
+      if (
+        command.wake === undefined ||
+        unchanged ||
+        projection.thread.archivedAt !== null ||
+        projection.thread.deletedAt !== null ||
+        projection.thread.handoff?.state === "departed"
+      ) {
+        return;
+      }
+      const wakeMessage = {
+        type: "message.dispatch" as const,
+        commandId: command.commandId,
+        threadId: command.threadId,
+        messageId: command.wake.messageId,
+        text: command.wake.text,
+        notification: command.wake.notification,
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" as const },
+        createdBy: "agent" as const,
+        creationSource: "server" as const,
+      };
+      yield* dispatchMessage(wakeMessage, events, effects);
+      yield* recordSubagentFollowup(wakeMessage, events).pipe(mapDispatchError(command));
     },
   );
 
@@ -12758,11 +12792,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   );
 
   /**
-   * Closes the link cards still waiting for the user. Their agent stopped
-   * waiting long ago, so nobody is woken: stopping, settling or archiving the
-   * thread means the user is done with it.
+   * Closes secret and link cards still waiting for the user. Stopping, settling,
+   * or archiving the thread means the user is done with it, so nobody is woken.
    */
-  const closePendingLinkRequests = Effect.fn("orchestrationV2.closePendingLinkRequests")(
+  const closePendingUserRequestCards = Effect.fn("orchestrationV2.closePendingUserRequestCards")(
     function* (input: {
       readonly command: OrchestrationV2ServerCommand;
       readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
@@ -12771,30 +12804,49 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }) {
       const { turnItems } = yield* projectionStore
         .getThreadRecords(input.threadId, ["turnItems"], {
-          turnItemTypes: ["link_request"],
+          turnItemTypes: ["link_request", "secret_request"],
           turnItemStatuses: ["waiting"],
           messageRoles: [],
         })
         .pipe(mapDispatchError(input.command));
       for (const item of turnItems) {
-        if (item.type !== "link_request" || item.linkStatus !== "pending") continue;
-        yield* emit(
-          input.events,
-          input.command,
-        )({
-          type: "turn-item.updated",
-          threadId: input.threadId,
-          ...(item.runId === null ? {} : { runId: item.runId }),
-          ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
-          occurredAt: input.now,
-          payload: {
-            ...item,
-            status: "cancelled",
-            linkStatus: "cancelled",
-            completedAt: input.now,
-            updatedAt: input.now,
-          },
-        });
+        if (item.type === "link_request" && item.linkStatus === "pending") {
+          yield* emit(
+            input.events,
+            input.command,
+          )({
+            type: "turn-item.updated",
+            threadId: input.threadId,
+            ...(item.runId === null ? {} : { runId: item.runId }),
+            ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+            occurredAt: input.now,
+            payload: {
+              ...item,
+              status: "cancelled",
+              linkStatus: "cancelled",
+              completedAt: input.now,
+              updatedAt: input.now,
+            },
+          });
+        } else if (item.type === "secret_request" && item.secretStatus === "pending") {
+          yield* emit(
+            input.events,
+            input.command,
+          )({
+            type: "turn-item.updated",
+            threadId: input.threadId,
+            ...(item.runId === null ? {} : { runId: item.runId }),
+            ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+            occurredAt: input.now,
+            payload: {
+              ...item,
+              status: "cancelled",
+              secretStatus: "cancelled",
+              completedAt: input.now,
+              updatedAt: input.now,
+            },
+          });
+        }
       }
     },
   );
@@ -15183,7 +15235,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         now: input.now,
       });
     }
-    yield* closePendingLinkRequests({ ...input, threadId: thread.id });
+    yield* closePendingUserRequestCards({ ...input, threadId: thread.id });
   });
 
   const dispatchInterruptUnresponsive = Effect.fn("Orchestrator.dispatchInterruptUnresponsive")(
@@ -18396,7 +18448,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchCreatedThreadRecord(command, events);
         break;
       case "secret_request.record":
-        yield* dispatchSecretRequestRecord(command, events);
+        yield* dispatchSecretRequestRecord(command, events, effects);
         break;
       case "feedback_request.record":
         yield* dispatchFeedbackRequestRecord(command, events);
@@ -18888,8 +18940,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? withSubagentParentLock(message.threadId, dispatch)
           : dispatch,
       );
-    // Answering a message-mode question can also start a follow-up.
-    return yield* command.type === "runtime-request.respond"
+    // Answering a message-mode question or secret card can also start a follow-up.
+    return yield* command.type === "runtime-request.respond" ||
+    (command.type === "secret_request.record" && command.wake !== undefined)
       ? withSubagentParentLock(command.threadId, dispatch)
       : dispatch;
   });

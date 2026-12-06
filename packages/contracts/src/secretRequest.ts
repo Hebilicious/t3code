@@ -32,14 +32,16 @@ export const SecretRequestAnswerInput = Schema.Struct({
 });
 export type SecretRequestAnswerInput = typeof SecretRequestAnswerInput.Type;
 
+/** Guidance returned when `request_secret` opens a pending card without blocking. */
+export const ORCHESTRATOR_MCP_PENDING_SECRET_NEXT =
+  "The card is waiting for the user and does not expire. Their answer (or decline) arrives as a message in this thread. Do not wait, poll, or call request_secret again for it. End your turn when no independent work is left.";
+
 /** What the agent reads when its card ends without a secret. */
 export const SECRET_REQUEST_UNSAVED_NOTE = {
   declined:
     "The user declined. Don't ask for it in chat or another way; say what's blocked and go on without it.",
   cancelled:
-    "The card closed with the run. Ask again with a new clientRequestId only if the secret is still needed.",
-  timed_out:
-    "No answer in time. Don't ask in chat; ask again with a new clientRequestId only if it is still needed.",
+    "The card closed because the thread was stopped, settled, or archived. Ask again with a new clientRequestId only if the secret is still needed.",
 } as const;
 
 const SECRET_REQUEST_FAILURE_MESSAGES = {
@@ -47,6 +49,7 @@ const SECRET_REQUEST_FAILURE_MESSAGES = {
   not_found: "This secret request no longer exists.",
   already_answered: "This secret request was already answered.",
   fields_mismatch: "This request asks for different values. Update the app and try again.",
+  // Legacy: kept so newer clients can decode errors from older servers.
   agent_stopped: "The agent that asked has stopped, so this secret can't be used.",
   store_failed: "Could not store the secret.",
   reference_unreadable: "Could not read the secret from the secret provider.",
