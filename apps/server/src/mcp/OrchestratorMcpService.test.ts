@@ -12,6 +12,7 @@ import {
   MessageId,
   type ModelSelection,
   NodeId,
+  ORCHESTRATOR_MCP_PENDING_SECRET_NEXT,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   type OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpThreadListResult,
@@ -36,7 +37,10 @@ import {
   ProviderTurnId,
   RunId,
   RuntimeRequestId,
+  SECRET_REQUEST_UNSAVED_NOTE,
+  SecretRef,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
@@ -89,6 +93,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import { buildUnavailableProviderSnapshot } from "../provider/unavailableProviderSnapshot.ts";
@@ -406,6 +411,9 @@ interface McpServiceOverrides {
   readonly wrapScheduledTasks?: (
     real: ScheduledTaskService.ScheduledTaskService["Service"],
   ) => ScheduledTaskService.ScheduledTaskService["Service"];
+  readonly wrapSecretRequests?: (
+    real: SecretRequests.SecretRequests["Service"],
+  ) => SecretRequests.SecretRequests["Service"];
 }
 
 const layerOrchestratorMcp = (
@@ -486,6 +494,17 @@ const layerOrchestratorMcp = (
         Layer.effect(
           ScheduledTaskService.ScheduledTaskService,
           Effect.map(ScheduledTaskService.ScheduledTaskService, wrap),
+        ),
+      ),
+    );
+  }
+  if (overrides.wrapSecretRequests !== undefined) {
+    const wrap = overrides.wrapSecretRequests;
+    layer = layer.pipe(
+      Layer.provide(
+        Layer.effect(
+          SecretRequests.SecretRequests,
+          Effect.map(SecretRequests.SecretRequests, wrap),
         ),
       ),
     );
@@ -1973,83 +1992,158 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     }),
   );
 
-  it.effect("keeps a secret request pending for its ten-minute default", () =>
-    Effect.gen(function* () {
-      const pending = yield* Deferred.make<void>();
-      const returned = yield* Deferred.make<void>();
-      const statuses = yield* Ref.make<ReadonlyArray<string>>([]);
-      yield* Effect.gen(function* () {
-        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        const waiting = yield* service
-          .requestSecret(scope, {
+  it.effect(
+    "records a pending secret request immediately and handles idempotent clientRequestId retries",
+    () =>
+      Effect.gen(function* () {
+        const statuses = yield* Ref.make<ReadonlyArray<string>>([]);
+        const turnItemsRef = yield* Ref.make<OrchestrationV2ThreadProjection["turnItems"]>([]);
+        const savedRef = SecretRef.make("secret-ref:0123456789abcdef0123456789abcdef");
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const input = {
             label: "Token",
             reason: "Connect the account.",
-          })
-          .pipe(
-            Effect.tap(() => Deferred.succeed(returned, undefined)),
-            Effect.forkChild,
-          );
-        yield* Deferred.await(pending);
-        yield* TestClock.adjust(Duration.millis(600_000 - 1));
-        assert.isFalse(yield* Deferred.isDone(returned));
-        assert.deepEqual(yield* Ref.get(statuses), ["pending"]);
-        yield* TestClock.adjust(Duration.millis(1));
-        assert.include(yield* Fiber.join(waiting), { status: "timed_out" });
-        assert.deepEqual(yield* Ref.get(statuses), ["pending", "cancelled"]);
-      }).pipe(
-        Effect.provide(
-          layerOrchestratorMcp({
-            wrapThreads: (real) =>
-              ThreadManagementService.ThreadManagementService.of({
-                ...real,
-                getThreadRecords: () => Effect.succeed(parentProjection([])),
-                dispatch: (command) => {
-                  if (command.type !== "secret_request.record") {
-                    return Effect.die("Unexpected command");
-                  }
-                  return Ref.update(statuses, (values) => [...values, command.secretStatus]).pipe(
-                    Effect.andThen(Deferred.succeed(pending, undefined)),
-                    Effect.as(emptyDispatchResult),
-                  );
-                },
-              }),
-          }),
-        ),
-      );
-    }),
+            clientRequestId: "token-retry",
+          } as const;
+          const initial = yield* service.requestSecret(scope, input);
+          assert.equal(initial.status, "pending");
+          if (initial.status !== "pending") return;
+          assert.deepEqual(initial, {
+            status: "pending",
+            turnItemId: initial.turnItemId,
+            next: ORCHESTRATOR_MCP_PENDING_SECRET_NEXT,
+          });
+          assert.deepEqual(yield* Ref.get(statuses), ["pending"]);
+
+          const cardBase = {
+            id: TurnItemId.make(initial.turnItemId),
+            threadId: parentThreadId,
+            runId: parentRunId,
+            nodeId: parentNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            title: null,
+            startedAt: DateTime.makeUnsafe("2026-09-13T00:00:00.000Z"),
+            completedAt: null,
+            updatedAt: DateTime.makeUnsafe("2026-09-13T00:00:00.000Z"),
+            type: "secret_request" as const,
+            label: "Token",
+            reason: "Connect the account.",
+          };
+
+          yield* Ref.set(turnItemsRef, [
+            { ...cardBase, status: "waiting", secretStatus: "pending" },
+          ]);
+          assert.deepEqual(yield* service.requestSecret(scope, input), {
+            status: "pending",
+            turnItemId: initial.turnItemId,
+            next: ORCHESTRATOR_MCP_PENDING_SECRET_NEXT,
+          });
+
+          yield* Ref.set(turnItemsRef, [
+            { ...cardBase, status: "completed", secretStatus: "saved" },
+          ]);
+          assert.deepEqual(yield* service.requestSecret(scope, input), {
+            status: "saved",
+            secretRef: savedRef,
+          });
+
+          const fileInput = { ...input, delivery: "file" as const };
+          yield* Ref.set(turnItemsRef, [
+            { ...cardBase, delivery: "file", status: "completed", secretStatus: "saved" },
+          ]);
+          assert.deepEqual(yield* service.requestSecret(scope, fileInput), {
+            status: "saved",
+            file: "/tmp/secret-retry.txt",
+          });
+
+          yield* Ref.set(turnItemsRef, [
+            { ...cardBase, status: "completed", secretStatus: "declined" },
+          ]);
+          assert.deepEqual(yield* service.requestSecret(scope, input), {
+            status: "declined",
+            note: SECRET_REQUEST_UNSAVED_NOTE.declined,
+          });
+
+          yield* Ref.set(turnItemsRef, [
+            { ...cardBase, status: "cancelled", secretStatus: "cancelled" },
+          ]);
+          assert.deepEqual(yield* service.requestSecret(scope, input), {
+            status: "cancelled",
+            note: SECRET_REQUEST_UNSAVED_NOTE.cancelled,
+          });
+
+          assert.deepEqual(yield* Ref.get(statuses), ["pending"]);
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  getThreadRecords: () =>
+                    Ref.get(turnItemsRef).pipe(
+                      Effect.map((turnItems) => ({ ...parentProjection([]), turnItems })),
+                    ),
+                  dispatch: (command) => {
+                    if (command.type !== "secret_request.record") {
+                      return Effect.die("Unexpected command");
+                    }
+                    return Ref.update(statuses, (values) => [...values, command.secretStatus]).pipe(
+                      Effect.as(emptyDispatchResult),
+                    );
+                  },
+                }),
+              wrapSecretRequests: (real) =>
+                SecretRequests.SecretRequests.of({
+                  ...real,
+                  savedRef: () => Effect.succeedSome(savedRef),
+                  saveToFile: () => Effect.succeed({ file: "/tmp/secret-retry.txt" }),
+                }),
+            }),
+          ),
+        );
+      }),
   );
 
   // Command receipts dedupe by commandId, so a later run reusing the identity gets no card.
   it.effect("opens a new secret card when a later run reuses a clientRequestId", () =>
     Effect.gen(function* () {
       const runId = yield* Ref.make(parentRunId);
-      const pending = yield* Queue.unbounded<{
-        readonly commandId: CommandId;
-        readonly turnItemId: string;
-      }>();
+      const cards = yield* Ref.make<
+        Array<{
+          readonly commandId: CommandId;
+          readonly runId: RunId;
+          readonly turnItemId: TurnItemId;
+        }>
+      >([]);
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        const ask = Effect.gen(function* () {
-          const call = yield* service
-            .requestSecret(scope, {
-              label: "Router API key",
-              reason: "Reads the firewall rules.",
-              clientRequestId: "router-key",
-              timeoutMs: 1_000,
-            })
-            .pipe(Effect.forkChild);
-          const card = yield* Queue.take(pending);
-          yield* TestClock.adjust(Duration.seconds(1));
-          assert.include(yield* Fiber.join(call), { status: "timed_out" });
-          return card;
+        const ask = service.requestSecret(scope, {
+          label: "Router API key",
+          reason: "Reads the firewall rules.",
+          clientRequestId: "router-key",
         });
 
-        const first = yield* ask;
-        assert.deepEqual(yield* ask, first);
+        const firstResult = yield* ask;
+        assert.equal(firstResult.status, "pending");
+        const afterFirst = yield* Ref.get(cards);
+        assert.equal(afterFirst.length, 1);
+
+        const retryResult = yield* ask;
+        assert.deepEqual(retryResult, firstResult);
+        assert.equal((yield* Ref.get(cards)).length, 1);
+
         yield* Ref.set(runId, RunId.make("run:mcp-providers-parent-later"));
-        const later = yield* ask;
-        assert.notEqual(later.commandId, first.commandId);
-        assert.notEqual(later.turnItemId, first.turnItemId);
+        const laterResult = yield* ask;
+        assert.equal(laterResult.status, "pending");
+        const afterLater = yield* Ref.get(cards);
+        assert.equal(afterLater.length, 2);
+        assert.notEqual(afterLater[1]?.commandId, afterFirst[0]?.commandId);
+        assert.notEqual(afterLater[1]?.turnItemId, afterFirst[0]?.turnItemId);
       }).pipe(
         Effect.provide(
           layerOrchestratorMcp({
@@ -2057,27 +2151,47 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
               ThreadManagementService.ThreadManagementService.of({
                 ...real,
                 getThreadRecords: () =>
-                  Ref.get(runId).pipe(
-                    Effect.map((id) => {
-                      const projection = parentProjection([]);
-                      return {
-                        ...projection,
-                        runs: projection.runs.map((run) => ({ ...run, id })),
-                      };
-                    }),
-                  ),
+                  Effect.gen(function* () {
+                    const id = yield* Ref.get(runId);
+                    const existing = (yield* Ref.get(cards)).map((card, index) => ({
+                      id: card.turnItemId,
+                      threadId: parentThreadId,
+                      runId: card.runId,
+                      nodeId: parentNodeId,
+                      providerThreadId: null,
+                      providerTurnId: null,
+                      nativeItemRef: null,
+                      parentItemId: null,
+                      ordinal: index + 1,
+                      status: "waiting" as const,
+                      title: null,
+                      startedAt: DateTime.makeUnsafe("2026-09-13T00:00:00.000Z"),
+                      completedAt: null,
+                      updatedAt: DateTime.makeUnsafe("2026-09-13T00:00:00.000Z"),
+                      type: "secret_request" as const,
+                      label: "Router API key",
+                      reason: "Reads the firewall rules.",
+                      secretStatus: "pending" as const,
+                    }));
+                    const projection = parentProjection([]);
+                    return {
+                      ...projection,
+                      runs: projection.runs.map((run) => ({ ...run, id })),
+                      turnItems: existing,
+                    };
+                  }),
                 dispatch: (command) => {
                   if (command.type !== "secret_request.record") {
                     return Effect.die("Unexpected command");
                   }
-                  return (
-                    command.secretStatus === "pending"
-                      ? Queue.offer(pending, {
-                          commandId: command.commandId,
-                          turnItemId: command.turnItemId,
-                        })
-                      : Effect.void
-                  ).pipe(Effect.as(emptyDispatchResult));
+                  return Ref.update(cards, (list) => [
+                    ...list,
+                    {
+                      commandId: command.commandId,
+                      runId: command.runId,
+                      turnItemId: command.turnItemId,
+                    },
+                  ]).pipe(Effect.as(emptyDispatchResult));
                 },
               }),
           }),

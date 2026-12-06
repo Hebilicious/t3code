@@ -3,6 +3,7 @@ import {
   EnvironmentId,
   MessageId,
   NodeId,
+  ORCHESTRATOR_MCP_PENDING_SECRET_NEXT,
   type OrchestrationV2Run,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ShellSnapshot,
@@ -12,9 +13,8 @@ import {
   OrchestratorMcpThreadReadResult,
   ProjectId,
   ProviderInstanceId,
-  RunAttemptId,
+  type RunAttemptId,
   RunId,
-  SECRET_REQUEST_UNSAVED_NOTE,
   ThreadId,
   type ThreadPullRequestLink,
   TurnItemId,
@@ -25,11 +25,9 @@ import {
 } from "@t3tools/shared/assistantCitations";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -1282,10 +1280,15 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           }
           expect(dispatched).toEqual([]);
 
-          yield* service.requestSecret(makeScope(), {
+          const initial = yield* service.requestSecret(makeScope(), {
             label: "Staging login",
             reason: "Signs in the QA account.",
+            clientRequestId: "staging-login",
             fields,
+          });
+          expect(initial).toMatchObject({
+            status: "pending",
+            next: ORCHESTRATOR_MCP_PENDING_SECRET_NEXT,
           });
           expect(dispatched[0]).toMatchObject({
             type: "secret_request.record",
@@ -1295,162 +1298,6 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           });
         }).pipe(Effect.provide(layer));
       }),
-  );
-
-  it.effect(
-    "requestSecret returns the unsaved note for a declined, cancelled or timed-out card",
-    () =>
-      Effect.gen(function* () {
-        const outcomes = ["declined", "cancelled", "pending"] as const;
-        const results = yield* Effect.forEach(outcomes, (outcome) => {
-          const dispatched: Array<OrchestrationV2ServerCommand> = [];
-          const shell = makeShell({ threadId: parentThreadId, title: "Parent" });
-          const projection = () => {
-            const card = dispatched.find((command) => command.type === "secret_request.record");
-            return makeProjection(shell, {
-              runs: [
-                makeRun({ id: activeRunId, ordinal: 1, status: "running", rootNodeId: taskId }),
-              ],
-              turnItems:
-                card === undefined
-                  ? []
-                  : [
-                      makeSecretRequestItem({
-                        id: card.turnItemId,
-                        threadId: parentThreadId,
-                        runId: activeRunId,
-                        secretStatus: outcome,
-                      }),
-                    ],
-            });
-          };
-          let steerWaits = 0;
-          const layer = layerService({
-            getThreadRecords: () => Effect.sync(projection),
-            getThreadShell: () => Effect.succeed(shell),
-            dispatch: (command) =>
-              Effect.sync(() => {
-                dispatched.push(command);
-                return emptyDispatchResult;
-              }),
-            awaitActiveSteerDelivery: () =>
-              Effect.sync(() => {
-                steerWaits += 1;
-              }).pipe(Effect.andThen(Effect.never)),
-          });
-          return Effect.gen(function* () {
-            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-            const request = yield* service
-              .requestSecret(makeScope(), {
-                label: "Staging password",
-                reason: "Signs in the QA account.",
-                delivery: "file",
-                timeoutMs: 1_000,
-              })
-              .pipe(Effect.forkChild({ startImmediately: true }));
-            yield* TestClock.adjust("2 seconds");
-            const result = yield* Fiber.join(request);
-            return {
-              result,
-              recorded: dispatched
-                .filter((command) => command.type === "secret_request.record")
-                .map((command) => command.secretStatus),
-              steerWaits,
-            };
-          }).pipe(Effect.provide(layer));
-        });
-
-        expect(results).toEqual([
-          {
-            result: { status: "declined", note: SECRET_REQUEST_UNSAVED_NOTE.declined },
-            recorded: ["pending"],
-            steerWaits: 0,
-          },
-          {
-            result: { status: "cancelled", note: SECRET_REQUEST_UNSAVED_NOTE.cancelled },
-            recorded: ["pending"],
-            steerWaits: 1,
-          },
-          {
-            result: { status: "timed_out", note: SECRET_REQUEST_UNSAVED_NOTE.timed_out },
-            recorded: ["pending", "cancelled"],
-            steerWaits: 0,
-          },
-        ]);
-      }),
-  );
-
-  it.effect("requestSecret cancels its card when a steering restart supersedes the request", () =>
-    Effect.gen(function* () {
-      const originalRoot = NodeId.make("node-mcp-secret-root-original");
-      const steeredRoot = NodeId.make("node-mcp-secret-root-steered");
-      const dispatched: Array<OrchestrationV2ServerCommand> = [];
-      let steered = false;
-      const shell = makeShell({ threadId: parentThreadId, title: "Parent" });
-      const projection = () => {
-        const card = dispatched.find(
-          (
-            command,
-          ): command is Extract<
-            OrchestrationV2ServerCommand,
-            { readonly type: "secret_request.record" }
-          > => command.type === "secret_request.record" && command.secretStatus === "pending",
-        );
-        return makeProjection(shell, {
-          runs: [
-            makeRun({
-              id: activeRunId,
-              ordinal: 1,
-              status: "running",
-              rootNodeId: steered ? steeredRoot : originalRoot,
-              activeAttemptId: RunAttemptId.make("attempt-mcp-secret-original"),
-            }),
-          ],
-          turnItems:
-            card === undefined
-              ? []
-              : [
-                  makeSecretRequestItem({
-                    id: card.turnItemId,
-                    threadId: parentThreadId,
-                    runId: activeRunId,
-                    secretStatus: "pending",
-                  }),
-                ],
-        });
-      };
-      const layer = layerService({
-        getThreadRecords: () => Effect.sync(projection),
-        getThreadShell: () => Effect.succeed(shell),
-        dispatch: (command) =>
-          Effect.sync(() => {
-            dispatched.push(command);
-            // The user steers right after the card opens, replacing the run's root.
-            if (command.type === "secret_request.record" && command.secretStatus === "pending") {
-              steered = true;
-            }
-            return emptyDispatchResult;
-          }),
-      });
-
-      yield* Effect.gen(function* () {
-        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        const result = yield* service.requestSecret(makeScope(), {
-          label: "Booking details",
-          reason: "To check the passenger in.",
-          timeoutMs: 60_000,
-        });
-        // The wait ended the moment its attempt was superseded instead of blocking
-        // the agent's turn until the timeout, and the card closed with it.
-        expect(result).toEqual({
-          status: "cancelled",
-          note: SECRET_REQUEST_UNSAVED_NOTE.cancelled,
-        });
-        const records = dispatched.filter((command) => command.type === "secret_request.record");
-        expect(records.map((command) => command.secretStatus)).toEqual(["pending", "cancelled"]);
-        expect(records.every((command) => command.nodeId === originalRoot)).toBe(true);
-      }).pipe(Effect.provide(layer));
-    }),
   );
 
   it.effect("provider-run subagents are read-only to sends; delegate_task children are not", () =>

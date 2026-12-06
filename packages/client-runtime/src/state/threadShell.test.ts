@@ -423,8 +423,13 @@ describe("v2 thread shell lists", () => {
       registry.get(threads.threadShellAtom({ environmentId, threadId: root.id }))
         ?.pendingSubagentRequest,
     ).toBe("user_input");
+    expect(
+      registry
+        .get(threads.childThreadInputsAtom({ environmentId, threadId: root.id }))
+        .map((entry) => entry.id),
+    ).toEqual([child.id]);
 
-    // A link card outlives the run that posted it.
+    // A user-only card outlives the run that posted it.
     const finished = { ...child, status: "completed" as const, activityRunStatus: null };
     registry.set(snapshotAtom(environmentId), {
       ...v2ShellSnapshot,
@@ -434,6 +439,23 @@ describe("v2 thread shell lists", () => {
       registry.get(threads.threadShellAtom({ environmentId, threadId: root.id }))
         ?.pendingSubagentRequest,
     ).toBe("user_input");
+    expect(
+      registry
+        .get(threads.childThreadInputsAtom({ environmentId, threadId: root.id }))
+        .map((entry) => entry.id),
+    ).toEqual([child.id]);
+
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [root, { ...finished, pendingRuntimeRequest: null }],
+    });
+    expect(
+      registry.get(threads.threadShellAtom({ environmentId, threadId: root.id }))
+        ?.pendingSubagentRequest,
+    ).toBeNull();
+    expect(
+      registry.get(threads.childThreadInputsAtom({ environmentId, threadId: root.id })),
+    ).toEqual([]);
     registry.dispose();
   });
 
