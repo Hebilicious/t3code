@@ -369,8 +369,9 @@ export const make = Effect.gen(function* () {
             );
           }
           const base = new URL(address);
-          // Beside its proxy origin, the web app answers at its numeric address, never `localhost`.
-          const loopback = ui === undefined ? [] : [`http://127.0.0.1:${ui}`];
+          // Beside its proxy origin, the web app answers on its port at both loopback names.
+          const loopback =
+            ui === undefined ? [] : [`http://127.0.0.1:${ui}`, `http://localhost:${ui}`];
           return Effect.succeed({ base, origins: [...new Set([base.origin, ...loopback])] });
         }),
       ),
