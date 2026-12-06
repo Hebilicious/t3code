@@ -537,14 +537,12 @@ it.effect(
       const cards = (committedInput?.events ?? []).flatMap((event) =>
         event.type === "turn-item.updated" ? [event.payload] : [],
       );
-      const secret = cards.find((card) => card.type === "secret_request");
-      assert.equal(secret?.status, "cancelled");
-      assert.equal(secret?.type === "secret_request" ? secret.secretStatus : null, "cancelled");
-      // Nothing in memory waits on a link or feedback card; the user can still answer it.
+      // Nothing in memory waits on a secret, link, or feedback card; the user can still answer it.
       // Claude never reported reading the steer, so the orchestrator queues it.
       assert.deepEqual(
         cards.filter(
           (card) =>
+            card.type === "secret_request" ||
             card.type === "link_request" ||
             card.type === "feedback_request" ||
             card.type === "user_message",

@@ -162,16 +162,13 @@ function resolveStaleBackgroundItemProviderInstanceId(
 const cancelledItem = (
   item: OrchestrationV2ThreadProjection["turnItems"][number],
   now: DateTime.Utc,
-): OrchestrationV2ThreadProjection["turnItems"][number] =>
-  item.type === "secret_request" && item.secretStatus === "pending"
-    ? { ...item, status: "cancelled", secretStatus: "cancelled", completedAt: now, updatedAt: now }
-    : {
-        ...item,
-        ...("streaming" in item ? { streaming: false } : {}),
-        status: "cancelled",
-        completedAt: now,
-        updatedAt: now,
-      };
+): OrchestrationV2ThreadProjection["turnItems"][number] => ({
+  ...item,
+  ...("streaming" in item ? { streaming: false } : {}),
+  status: "cancelled",
+  completedAt: now,
+  updatedAt: now,
+});
 
 export const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
@@ -776,7 +773,8 @@ export const make = Effect.gen(function* () {
             !unsentResumePromptIds.has(candidate.id) &&
             (candidate.nodeId === null || !messageRequestNodeIds.has(candidate.nodeId)) &&
             !isAppOwnedDelegationItem(candidate) &&
-            // A link card waits on the user, not the run, and answers by message.
+            // A secret or link card waits on the user, not the run, and answers by message.
+            candidate.type !== "secret_request" &&
             candidate.type !== "link_request" &&
             // So does a feedback card, answered from what it recorded.
             candidate.type !== "feedback_request" &&

@@ -272,7 +272,7 @@ describe("v2 thread shell lists", () => {
     registry.dispose();
   });
 
-  it("flags the parent while a live subagent waits on a secret card", () => {
+  it("flags the parent while a live or completed subagent waits on a user-only secret card", () => {
     const { registry, threads, snapshotAtom } = makeHarness();
     const root = v2ThreadShell;
     const child = {
@@ -299,6 +299,42 @@ describe("v2 thread shell lists", () => {
       registry.get(threads.threadShellAtom({ environmentId, threadId: root.id }))
         ?.pendingSubagentRequest,
     ).toBe("user_input");
+    expect(
+      registry
+        .get(threads.childThreadInputsAtom({ environmentId, threadId: root.id }))
+        .map((entry) => entry.id),
+    ).toEqual([child.id]);
+
+    const settledChild = {
+      ...child,
+      status: "completed" as const,
+      activityRunStatus: null,
+    };
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [root, settledChild],
+    });
+    expect(
+      registry.get(threads.threadShellAtom({ environmentId, threadId: root.id }))
+        ?.pendingSubagentRequest,
+    ).toBe("user_input");
+    expect(
+      registry
+        .get(threads.childThreadInputsAtom({ environmentId, threadId: root.id }))
+        .map((entry) => entry.id),
+    ).toEqual([child.id]);
+
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [root, { ...settledChild, pendingRuntimeRequest: null }],
+    });
+    expect(
+      registry.get(threads.threadShellAtom({ environmentId, threadId: root.id }))
+        ?.pendingSubagentRequest,
+    ).toBeNull();
+    expect(
+      registry.get(threads.childThreadInputsAtom({ environmentId, threadId: root.id })),
+    ).toEqual([]);
     registry.dispose();
   });
 

@@ -2,6 +2,7 @@ import {
   EnvironmentId,
   MessageId,
   NodeId,
+  ORCHESTRATOR_MCP_PENDING_SECRET_NEXT,
   type OrchestratorMcpThreadReadResult,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
@@ -21,7 +22,6 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
-import * as TestClock from "effect/testing/TestClock";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "vite-plus/test";
 
@@ -1557,7 +1557,7 @@ it("requestSecret saves a pasted value to a file without opening a card", async 
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
-it("requestSecret returns the unsaved note for a declined, cancelled or timed-out card", async () => {
+it("requestSecret returns pending immediately and reports status on clientRequestId retry", async () => {
   const outcomes = ["declined", "cancelled", "pending"] as const;
   const results = await Effect.forEach(outcomes, (outcome) => {
     const dispatched: Array<{
@@ -1565,6 +1565,7 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
       readonly turnItemId?: string;
       readonly secretStatus?: string;
     }> = [];
+    let currentStatus: "declined" | "cancelled" | "pending" | null = null;
     const projection = () => {
       const card = dispatched.find((command) => command.type === "secret_request.record");
       return {
@@ -1579,9 +1580,9 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
         ],
         visibleTurnItems: [],
         turnItems:
-          card === undefined
+          card === undefined || currentStatus === null
             ? []
-            : [{ type: "secret_request", id: card.turnItemId, secretStatus: outcome }],
+            : [{ type: "secret_request", id: card.turnItemId, secretStatus: currentStatus }],
         providerTurns: [],
         runtimeRequests: [],
         messages: [],
@@ -1614,37 +1615,38 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
     );
     return Effect.gen(function* () {
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      const request = yield* service
-        .requestSecret(makeScope(), {
-          label: "Staging password",
-          reason: "Signs in the QA account.",
-          delivery: "file",
-          timeoutMs: 1_000,
-        })
-        .pipe(Effect.forkChild({ startImmediately: true }));
-      yield* TestClock.adjust("2 seconds");
-      const result = yield* Fiber.join(request);
-      return { result, recorded: dispatched.map((command) => command.secretStatus) };
-    }).pipe(Effect.provide(Layer.merge(layer, TestClock.layer())));
+      const input = {
+        label: "Staging password",
+        reason: "Signs in the QA account.",
+        delivery: "file" as const,
+        clientRequestId: `retry-${outcome}`,
+      };
+      const first = yield* service.requestSecret(makeScope(), input);
+      currentStatus = outcome;
+      const retry = yield* service.requestSecret(makeScope(), input);
+      return { first, retry, recorded: dispatched.map((command) => command.secretStatus) };
+    }).pipe(Effect.provide(layer));
   }).pipe(Effect.runPromise);
 
-  expect(results).toEqual([
-    {
-      result: { status: "declined", note: SECRET_REQUEST_UNSAVED_NOTE.declined },
-      recorded: ["pending"],
-    },
-    {
-      result: { status: "cancelled", note: SECRET_REQUEST_UNSAVED_NOTE.cancelled },
-      recorded: ["pending"],
-    },
-    {
-      result: { status: "timed_out", note: SECRET_REQUEST_UNSAVED_NOTE.timed_out },
-      recorded: ["pending", "cancelled"],
-    },
-  ]);
+  for (const entry of results) {
+    expect(entry.first).toMatchObject({
+      status: "pending",
+      next: ORCHESTRATOR_MCP_PENDING_SECRET_NEXT,
+    });
+    expect(entry.recorded).toEqual(["pending"]);
+  }
+  expect(results[0]?.retry).toEqual({
+    status: "declined",
+    note: SECRET_REQUEST_UNSAVED_NOTE.declined,
+  });
+  expect(results[1]?.retry).toEqual({
+    status: "cancelled",
+    note: SECRET_REQUEST_UNSAVED_NOTE.cancelled,
+  });
+  expect(results[2]?.retry).toEqual(results[2]?.first);
 });
 
-it("requestSecret cancels its card when a steering restart supersedes the request", async () => {
+it("requestSecret keeps its card pending when a steering restart supersedes the attempt", async () => {
   const originalRoot = NodeId.make("node-mcp-secret-root-original");
   const steeredRoot = NodeId.make("node-mcp-secret-root-steered");
   const dispatched: Array<{
@@ -1695,7 +1697,6 @@ it("requestSecret cancels its card when a steering restart supersedes the reques
           dispatch: (command) =>
             Effect.sync(() => {
               dispatched.push(command as (typeof dispatched)[number]);
-              // The user steers right after the card opens, replacing the run's root.
               if (command.type === "secret_request.record" && command.secretStatus === "pending") {
                 steered = true;
               }
@@ -1721,18 +1722,18 @@ it("requestSecret cancels its card when a steering restart supersedes the reques
     const result = yield* service.requestSecret(makeScope(), {
       label: "Booking details",
       reason: "To check the passenger in.",
-      timeoutMs: 60_000,
     });
-    // The wait ended the moment its attempt was superseded instead of blocking
-    // the agent's turn until the timeout, and the card closed with it.
-    expect(result).toEqual({ status: "cancelled", note: SECRET_REQUEST_UNSAVED_NOTE.cancelled });
+    expect(result).toMatchObject({
+      status: "pending",
+      next: ORCHESTRATOR_MCP_PENDING_SECRET_NEXT,
+    });
     const records = dispatched.filter((command) => command.type === "secret_request.record");
-    expect(records.map((command) => command.secretStatus)).toEqual(["pending", "cancelled"]);
-    expect(records.every((command) => command.nodeId === originalRoot)).toBe(true);
+    expect(records.map((command) => command.secretStatus)).toEqual(["pending"]);
+    expect(records[0]?.nodeId).toBe(originalRoot);
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
-it("requestSecret closes its card when the call is aborted while the card is being recorded", async () => {
+it("requestSecret does not cancel its card when the MCP call is interrupted after dispatch starts", async () => {
   const statuses: Array<string> = [];
   const projection = () =>
     ({
@@ -1765,7 +1766,6 @@ it("requestSecret closes its card when the call is aborted while the card is bei
             getThreadRecords: () => Effect.sync(projection),
             getThreadShell: () =>
               Effect.sync(() => projection().thread as unknown as OrchestrationV2ThreadShell),
-            // The pending card is stored before the dispatch returns to the caller.
             dispatch: (command) =>
               Effect.gen(function* () {
                 if (command.type !== "secret_request.record") return {} as never;
@@ -1804,10 +1804,10 @@ it("requestSecret closes its card when the call is aborted while the card is bei
       );
       yield* Deferred.succeed(release, undefined);
       yield* Fiber.join(abort);
-    }).pipe(Effect.provide(Layer.merge(layer, TestClock.layer())));
+    }).pipe(Effect.provide(layer));
   }).pipe(Effect.runPromise);
 
-  expect(statuses).toEqual(["pending", "cancelled"]);
+  expect(statuses).toEqual(["pending"]);
 });
 
 it("requestSecret delivers a fields card as one file per field", async () => {
@@ -1820,6 +1820,7 @@ it("requestSecret delivers a fields card as one file per field", async () => {
     email: "/home/user/.t3/userdata/secrets/files/0123456789abcdef0123456789abcdef",
     password: "/home/user/.t3/userdata/secrets/files/fedcba9876543210fedcba9876543210",
   };
+  let saved = false;
   const projection = () => {
     const card = dispatched.find((command) => command.type === "secret_request.record");
     return {
@@ -1836,7 +1837,14 @@ it("requestSecret delivers a fields card as one file per field", async () => {
       turnItems:
         card === undefined
           ? []
-          : [{ type: "secret_request", id: card.turnItemId, secretStatus: "saved" }],
+          : [
+              {
+                type: "secret_request",
+                id: card.turnItemId,
+                delivery: "file" as const,
+                secretStatus: saved ? "saved" : "pending",
+              },
+            ],
       runtimeRequests: [],
       messages: [],
       contextTransfers: [],
@@ -1888,17 +1896,31 @@ it("requestSecret delivers a fields card as one file per field", async () => {
     }
     expect(dispatched).toEqual([]);
 
-    const result = yield* service.requestSecret(makeScope(), {
+    const initial = yield* service.requestSecret(makeScope(), {
       label: "Staging login",
       reason: "Signs in the QA account.",
+      clientRequestId: "staging-login",
       fields,
     });
-    expect(result).toEqual({ status: "saved", files });
+    expect(initial).toMatchObject({
+      status: "pending",
+      next: ORCHESTRATOR_MCP_PENDING_SECRET_NEXT,
+    });
     expect(dispatched[0]).toMatchObject({
       type: "secret_request.record",
       secretStatus: "pending",
       delivery: "file",
       fields,
     });
+
+    saved = true;
+    const retry = yield* service.requestSecret(makeScope(), {
+      label: "Staging login",
+      reason: "Signs in the QA account.",
+      clientRequestId: "staging-login",
+      fields,
+    });
+    expect(retry).toEqual({ status: "saved", files });
+    expect(dispatched).toHaveLength(1);
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });

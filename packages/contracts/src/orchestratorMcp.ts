@@ -962,10 +962,6 @@ export const OrchestratorMcpRequestSecretInput = Schema.Struct({
   value: Schema.optional(PastedSecretValue).annotate({
     description: "Pasted in this thread; no card.",
   }),
-  /** Default 10 minutes. */
-  timeoutMs: Schema.optional(
-    Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 60 * 60 * 1_000 })),
-  ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId).annotate({
     description: "Retry key.",
   }),
@@ -973,6 +969,16 @@ export const OrchestratorMcpRequestSecretInput = Schema.Struct({
 export type OrchestratorMcpRequestSecretInput = typeof OrchestratorMcpRequestSecretInput.Type;
 
 export const OrchestratorMcpRequestSecretResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("pending").annotate({
+      description:
+        "The card is waiting for the user and does not expire. Their answer arrives as a message in this thread.",
+    }),
+    turnItemId: TurnItemId,
+    next: Schema.optional(Schema.String).annotate({
+      description: "What to do while waiting for the user to answer.",
+    }),
+  }),
   Schema.Struct({
     status: Schema.Literal("saved"),
     secretRef: SecretRef.annotate({
@@ -993,9 +999,9 @@ export const OrchestratorMcpRequestSecretResult = Schema.Union([
     }),
   }),
   Schema.Struct({
-    status: Schema.Literals(["declined", "cancelled", "timed_out"]).annotate({
+    status: Schema.Literals(["declined", "cancelled"]).annotate({
       description:
-        "declined: user chose not to; don't ask again. cancelled: ended with the run. timed_out: no answer in time. After cancelled or timed_out, ask again with a new `clientRequestId` only if still needed.",
+        "declined: user chose not to; don't ask again. cancelled: closed when the thread was stopped, settled, or archived. After cancelled, ask again with a new `clientRequestId` only if still needed.",
     }),
     note: Schema.optional(Schema.String).annotate({ description: "What to do next." }),
   }),
