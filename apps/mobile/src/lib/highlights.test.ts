@@ -98,6 +98,11 @@ const SAMPLES = [
     code: "entity top is\n  port (clk : in std_logic); -- clock\nend entity;",
     hints: ["vhdl", "src/top.vhd", "src/top.vhdl"],
   },
+  {
+    name: "dalari",
+    code: 'term faces.flame {\n  status: .canon\n  form: "thēssa"\n}\npage canon.intro {\n  en: """\n    {Opening}[h1]\n    {say canon.count}\n    """\n}',
+    hints: ["dal", "dalari", "canon/main.dal", "canon/MAIN.DAL"],
+  },
 ].flatMap(({ name, code, hints }) => hints.map((hint) => ({ name, code, hint })));
 
 it.each(SAMPLES)("highlights $name in $hint", ({ code, hint }) => {

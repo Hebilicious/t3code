@@ -56,6 +56,11 @@ const SAMPLES = [
     code: "entity top is\n  port (clk : in std_logic); -- clock\nend entity;",
     hints: ["vhdl", "src/top.vhd", "src/top.vhdl"],
   },
+  {
+    name: "dalari",
+    code: 'term lexicon.dawn { en: "Dawn" }\npage p.intro { en: """{Opening}[h2]""" }',
+    hints: ["dal", "dalari", "canon/time/calendar.dal", "canon/time/CALENDAR.DAL"],
+  },
 ].flatMap(({ name, code, hints }) => hints.map((hint) => ({ name, code, hint })));
 
 it.each(SAMPLES)("highlights $name in $hint", async ({ code, hint }) => {
