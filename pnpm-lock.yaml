@@ -222,9 +222,6 @@ catalogs:
     '@noble/hashes':
       specifier: 1.8.0
       version: 1.8.0
-    '@pierre/highlights':
-      specifier: 0.5.0
-      version: 0.5.0
     '@pierre/trees':
       specifier: 1.0.0
       version: 1.0.0
@@ -322,7 +319,7 @@ overrides:
   '@ff-labs/fff-node': 0.11.0
   '@legendapp/list': 3.9.0
   '@pierre/diffs': 1.7.0-beta.4
-  '@pierre/diffs>@pierre/highlights': file:apps/web/deps/pierre-highlights-0.6.0-dalari.4-a205bbc2.tgz
+  '@pierre/highlights': file:apps/web/deps/pierre-highlights-0.6.0-dalari.4-a205bbc2.tgz
   '@react-native-menu/menu': 2.0.0
   '@react-navigation/native-stack': 7.21.0
   dbus-next: 0.10.2
@@ -641,8 +638,8 @@ importers:
         specifier: 1.7.0-beta.4
         version: 1.7.0-beta.4(patch_hash=4a3b0ade235b33e36d889a3839aa1e844b443e9e3f4b51aa585d4b9824460f30)(@shikijs/themes@4.2.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@pierre/highlights':
-        specifier: 'catalog:'
-        version: 0.5.0
+        specifier: file:../web/deps/pierre-highlights-0.6.0-dalari.4-a205bbc2.tgz
+        version: file:apps/web/deps/pierre-highlights-0.6.0-dalari.4-a205bbc2.tgz
       '@react-native-menu/menu':
         specifier: 2.0.0
         version: 2.0.0(patch_hash=6872ba71b9847c5a0210b1b896923dadc3860faedfe28d9f062bcedfe786ef1d)(react-native@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(bufferutil@4.1.0)(supports-color@8.1.1)(utf-8-validate@6.0.6))(@types/react@19.3.0)(bufferutil@4.1.0)(react@19.3.0)(supports-color@8.1.1)(utf-8-validate@6.0.6))(react@19.3.0)
@@ -1175,7 +1172,7 @@ importers:
         version: 1.0.0(@pierre/theme@2.0.0)(@shikijs/themes@4.2.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(shiki@4.2.0)
       '@pierre/words':
         specifier: file:deps/pierre-words-0.2.2-t3.4-7c04b7f1.tgz
-        version: file:apps/web/deps/pierre-words-0.2.2-t3.4-7c04b7f1.tgz(@pierre/highlights@0.5.1)(react@19.3.0)
+        version: file:apps/web/deps/pierre-words-0.2.2-t3.4-7c04b7f1.tgz(react@19.3.0)
       '@t3tools/client-runtime':
         specifier: workspace:*
         version: link:../../packages/client-runtime
@@ -6881,12 +6878,6 @@ packages:
       react-dom:
         optional: true
 
-  '@pierre/highlights@0.5.0':
-    resolution: {integrity: sha512-G8gscrHrik3YjKd+tPTcmivJ/W0zRrtg4adVxnfX7+415+0Qplo6qUWuEX5R0UkA1fMhmE2sOSuLBMNGDtLhIw==}
-
-  '@pierre/highlights@0.5.1':
-    resolution: {integrity: sha512-c2WF6sgwgKdxXU6FpWDLWUYHRca/cJy+3QJkWAqYqEAFxqlPf8eSH0ehHcFFjKBmT+9KBl9H7q6z7HMRU7+m6g==}
-
   '@pierre/highlights@file:apps/web/deps/pierre-highlights-0.6.0-dalari.4-a205bbc2.tgz':
     resolution: {integrity: sha512-ZN4N8/Er1/7yBVmTtLVGbCnJF/Qu734QBYwGC9lNO3vFuxa5WvNi5XEfOZOw8iZ5did0kDK55vsk129u29Eypw==, tarball: file:apps/web/deps/pierre-highlights-0.6.0-dalari.4-a205bbc2.tgz}
     version: 0.6.0
@@ -6933,11 +6924,8 @@ packages:
     resolution: {integrity: sha512-EuIvU8imMY3c/deOHm9/gEh9VJga8R7jjWiIKfjKHbDXjgMo/O3NDN15H0dLc/vo+YTf/QpY0xinfnv7xpf7Rw==, tarball: file:apps/web/deps/pierre-words-0.2.2-t3.4-7c04b7f1.tgz}
     version: 0.2.2-t3.4
     peerDependencies:
-      '@pierre/highlights': '>=0.5.1'
       react: ^18.3.1 || ^19.0.0
     peerDependenciesMeta:
-      '@pierre/highlights':
-        optional: true
       react:
         optional: true
 
@@ -18591,11 +18579,6 @@ snapshots:
     transitivePeerDependencies:
       - '@shikijs/themes'
 
-  '@pierre/highlights@0.5.0': {}
-
-  '@pierre/highlights@0.5.1':
-    optional: true
-
   '@pierre/highlights@file:apps/web/deps/pierre-highlights-0.6.0-dalari.4-a205bbc2.tgz': {}
 
   '@pierre/patches@0.0.1': {}
@@ -18623,9 +18606,10 @@ snapshots:
       - '@shikijs/themes'
       - shiki
 
-  '@pierre/words@file:apps/web/deps/pierre-words-0.2.2-t3.4-7c04b7f1.tgz(@pierre/highlights@0.5.1)(react@19.3.0)':
+  '@pierre/words@file:apps/web/deps/pierre-words-0.2.2-t3.4-7c04b7f1.tgz(react@19.3.0)':
+    dependencies:
+      '@pierre/highlights': file:apps/web/deps/pierre-highlights-0.6.0-dalari.4-a205bbc2.tgz
     optionalDependencies:
-      '@pierre/highlights': 0.5.1
       react: 19.3.0
 
   '@pinojs/redact@0.4.0': {}
