@@ -1,3 +1,4 @@
+import { getSyntaxHighlighterPromise } from "../lib/syntaxHighlighting";
 import { DEFAULT_READ_ALOUD_SETTINGS, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { splitMarkdown } from "@t3tools/shared/markdownChunks";
 import { readAloudText } from "@t3tools/shared/read-aloud";
@@ -559,6 +560,25 @@ it("reuses the parse of a remounted message that has stable extensions", async (
     <ChatMarkdown cwd="/tmp/project" text="Cached text" extensions={{ userMessage: true }} />,
   );
   expect(parses()).toBe(2);
+});
+
+it("highlights a dal code fence with distinct Dalari token colors", async () => {
+  setup();
+  const sample = 'term lexicon.dawn { en: "Dawn" }';
+  await getSyntaxHighlighterPromise("dal");
+  await using screen = await renderText(`\`\`\`dal\n${sample}\n\`\`\``);
+  await vi.waitFor(() =>
+    expect(screen.container.querySelector(".chat-markdown-shiki")?.textContent?.trim()).toBe(
+      sample,
+    ),
+  );
+  const colors = new Set(
+    Array.from(
+      screen.container.querySelectorAll<HTMLElement>(".chat-markdown-shiki span[style]"),
+      (el) => el.style.color,
+    ).filter(Boolean),
+  );
+  expect(colors.size).toBeGreaterThanOrEqual(4);
 });
 
 describe("Markdown fence previews", () => {

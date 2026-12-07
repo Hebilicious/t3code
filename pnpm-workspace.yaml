@@ -63,7 +63,7 @@ catalog:
   "@noble/curves": 1.9.1
   "@noble/hashes": 1.8.0
   "@pierre/diffs": 1.7.0-beta.4
-  "@pierre/highlights": 0.5.0
+  "@pierre/highlights": "file:apps/web/deps/pierre-highlights-0.6.0-dalari.6-626ac1fe.tgz"
   "@pierre/trees": 1.0.0
   "@tailwindcss/node": 4.3.3
   "@tailwindcss/oxide": 4.3.3
@@ -130,6 +130,9 @@ overrides:
   "@ff-labs/fff-node": 0.11.0
   "@legendapp/list": 3.9.0
   "@pierre/diffs": 1.7.0-beta.4
+  # Vendored Highlights fork with Dalari lexer (Hebilicious/pierre release dalari-highlights-0.6.0-6,
+  # commit 626ac1fe); shared by web/desktop (@pierre/diffs) and mobile (wasm2c native module).
+  "@pierre/highlights": "file:apps/web/deps/pierre-highlights-0.6.0-dalari.6-626ac1fe.tgz"
   "@react-native-menu/menu": 2.0.0
   "@react-navigation/native-stack": 7.21.0
   dbus-next: 0.10.2

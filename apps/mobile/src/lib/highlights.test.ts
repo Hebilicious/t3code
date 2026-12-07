@@ -1,6 +1,7 @@
 import { codeToTokens } from "@pierre/highlights";
 import { pierreDark, pierreLight } from "@pierre/highlights/themes";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { resolveHighlightLanguage } from "./highlightLanguage";
 import { highlightCode, tokenizeCode } from "./highlights";
 
 vi.mock("react-native-nitro-modules", async () => {
@@ -47,4 +48,23 @@ it("normalizes only requested lines from full-source records, including CRLF and
   }
   expect(source.highlightLine(2, "dark")?.[0]?.color).toBe("#737373");
   expect(source.highlightLine(100, "dark")).toBeUndefined();
+});
+
+const SAMPLES = [
+  {
+    name: "dalari",
+    code: 'term faces.flame {\n  status: .canon\n  form: "thēssa"\n}\npage canon.intro {\n  en: """\n    {Opening}[h1]\n    {say canon.count}\n    """\n}',
+    hints: ["dal", "dalari", "canon/main.dal", "canon/MAIN.DAL"],
+  },
+].flatMap(({ name, code, hints }) => hints.map((hint) => ({ name, code, hint })));
+
+it.each(SAMPLES)("highlights $name in $hint", ({ code, hint }) => {
+  const language = resolveHighlightLanguage(
+    hint.includes("/") ? { path: hint } : { language: hint },
+  );
+  for (const scheme of ["light", "dark"] as const) {
+    const tokens = highlightCode(code, language, scheme);
+    expect(tokens.map((line) => line.map((token) => token.content).join("")).join("\n")).toBe(code);
+    expect(new Set(tokens.flat().map((token) => token.color)).size).toBeGreaterThan(1);
+  }
 });
