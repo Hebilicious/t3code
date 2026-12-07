@@ -13,6 +13,8 @@ for (const extension of ["asm", "ASM", "s", "S", "nasm", "NASM"]) {
 setCustomExtension("luau", "lua");
 setCustomExtension("xsl", "xml");
 setCustomExtension("xslt", "xml");
+// Forked @pierre/highlights adds the Dalari lexer (`dalari`), not yet in @pierre/diffs's static map.
+setCustomExtension("dal", "dalari");
 
 // Extensions are matched case-sensitively, so MAIN.PY or DATA.JSON would show as plain text.
 const knownExtensions = { ...EXTENSION_TO_FILE_FORMAT, ...getCustomExtensionsMap() };
