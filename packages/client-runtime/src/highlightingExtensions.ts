@@ -13,6 +13,8 @@ for (const extension of ["asm", "ASM", "s", "S", "nasm", "NASM"]) {
 setCustomExtension("luau", "lua");
 setCustomExtension("xsl", "xml");
 setCustomExtension("xslt", "xml");
+// Forked @pierre/highlights adds the Dalari lexer (`dalari`), not yet in @pierre/diffs's static map.
+setCustomExtension("dal", "dalari");
 
 // Pierre has no mapping for CUDA sources, but Highlights bundles a cuda lexer.
 setCustomExtension("cu", "cuda");

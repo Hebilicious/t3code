@@ -13,3 +13,7 @@ The Words tarball comes from the [`fork/t3-words` branch](https://github.com/pin
 To replace it, bump `packages/words/package.json` to the next `0.2.2-t3.N` and commit it with the parser change on `fork/t3-words`. From a clean checkout, run `moon run words:build` and then `npm pack` in `packages/words`. The prepack script writes the current commit SHA to `t3-fork.json`. Name the archive with the first eight characters of that SHA, such as `pierre-words-0.2.2-t3.8-5c62bf54.tgz`, update the path in `apps/web/package.json`, and run `vp i`.
 
 Change it through the fork, never with a pnpm patch: the next tarball would drop the patch without a trace.
+
+## `@pierre/highlights` (`pierre-highlights-0.6.0-dalari.6-626ac1fe.tgz`)
+
+The Highlights tarball comes from `Hebilicious/pierre` release `dalari-highlights-0.6.0-6` (commit `626ac1fe`), fixing Dalari diff-hunk closing triple-quote inversion (preserving `test` block highlighting) and adding `narrative`, `{for}`, `{table}`/`by`, and Typst heading/list markers. It is pinned in `pnpm-workspace.yaml` (`catalog` + `overrides`) so `apps/web`, desktop, and `apps/mobile` (`apps/mobile/modules/t3-highlights`, regenerated via `WASM2C=<wabt-1.0.42>/bin/wasm2c vp run --filter @t3tools/mobile generate:highlights`) share one Highlights build.
