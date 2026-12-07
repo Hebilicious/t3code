@@ -13,3 +13,7 @@ The Words tarball comes from the [`fork/t3-words` branch](https://github.com/pin
 To replace it, commit the change on `fork/t3-words`, bump `packages/words/package.json` to the next `0.2.2-t3.N` and update `t3-fork.json`'s `source`, then run `moon run words:build` (or `node scripts/build.ts && tsdown`) and `npm pack` in `packages/words`. Name the archive with the first eight characters of the source commit, such as `pierre-words-0.2.2-t3.4-7c04b7f1.tgz`, update the path in `apps/web/package.json`, and run `vp i`.
 
 Change it through the fork, never with a pnpm patch: the next tarball would drop the patch without a trace.
+
+## `@pierre/highlights` (`pierre-highlights-0.6.0-dalari.4-a205bbc2.tgz`)
+
+The Highlights tarball comes from the `dalari-lexer` branch of `Hebilicious/pierre` (commit `a205bbc2`, release `dalari-highlights-0.6.0-4`), adding the Dalari (`.dal` / `dalari`) WASM lexer. It is scoped via `overrides["@pierre/diffs>@pierre/highlights"]` in `pnpm-workspace.yaml` so `apps/web` and desktop highlight `.dal` files and `dal` fences while `apps/mobile` remains on `0.5.0` until `VEL-166` regenerates its native wasm2c tables.

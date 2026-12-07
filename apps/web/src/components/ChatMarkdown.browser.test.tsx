@@ -386,6 +386,25 @@ it("highlights a code block's own source when an earlier block of the same lengt
   await vi.waitFor(() => expect(highlightedText(screen.container)).toBe(second));
 });
 
+it("highlights a dal code fence with distinct Dalari token colors", async () => {
+  setup();
+  const sample = 'term lexicon.dawn { en: "Dawn" }';
+  await getSyntaxHighlighterPromise("dal");
+  await using screen = await renderText(`\`\`\`dal\n${sample}\n\`\`\``);
+  await vi.waitFor(() =>
+    expect(screen.container.querySelector(".chat-markdown-shiki")?.textContent?.trim()).toBe(
+      sample,
+    ),
+  );
+  const colors = new Set(
+    Array.from(
+      screen.container.querySelectorAll<HTMLElement>(".chat-markdown-shiki span[style]"),
+      (el) => el.style.color,
+    ).filter(Boolean),
+  );
+  expect(colors.size).toBeGreaterThanOrEqual(4);
+});
+
 describe("Markdown fence previews", () => {
   it.each(["markdown", "md"])(
     "switches a %s fence between source and rendered Markdown",
