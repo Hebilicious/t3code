@@ -16,4 +16,4 @@ Change it through the fork, never with a pnpm patch: the next tarball would drop
 
 ## `@pierre/highlights` (`pierre-highlights-0.6.0-dalari.4-a205bbc2.tgz`)
 
-The Highlights tarball comes from the `dalari-lexer` branch of `Hebilicious/pierre` (commit `a205bbc2`, release `dalari-highlights-0.6.0-4`), adding the Dalari (`.dal` / `dalari`) WASM lexer. It is scoped via `overrides["@pierre/diffs>@pierre/highlights"]` in `pnpm-workspace.yaml` so `apps/web` and desktop highlight `.dal` files and `dal` fences while `apps/mobile` remains on `0.5.0` until `VEL-166` regenerates its native wasm2c tables.
+The Highlights tarball comes from `Hebilicious/pierre` (`main`, commit `a205bbc2`, release `dalari-highlights-0.6.0-4`), adding the Dalari (`.dal` / `dalari`) WASM lexer. It is pinned in `pnpm-workspace.yaml` (`catalog` + `overrides`) so `apps/web`, desktop, and `apps/mobile` (`apps/mobile/modules/t3-highlights`, regenerated via `WASM2C=<wabt-1.0.42>/bin/wasm2c vp run --filter @t3tools/mobile generate:highlights`) share one Highlights build.
