@@ -18,17 +18,23 @@ const samples = {
   sql: "SELECT 'multi\nline'\nFROM table_name;\n",
 } as const;
 
-const highlighterOptions = {
-  langs: Object.keys(samples) as Array<keyof typeof samples>,
-  themes: ["pierre-dark", "pierre-light"],
-};
+const highlightsOnlySamples = {
+  dalari:
+    'term lexicon.dawn { en: "Dawn" }\npage p.intro {\n  en: """\n    {Opening}[h2]\n    """\n}\n',
+} as const;
 
 describe.each(["shiki-wasm", "highlights"] as const)(
   "incremental code highlighting (%s)",
   (engine) => {
+    const engineSamples =
+      engine === "highlights" ? { ...samples, ...highlightsOnlySamples } : samples;
+    const highlighterOptions = {
+      langs: Object.keys(engineSamples),
+      themes: ["pierre-dark", "pierre-light"],
+    };
     beforeAll(() => disposeHighlighter());
     afterAll(() => disposeHighlighter());
-    it.each(Object.entries(samples))(
+    it.each(Object.entries(engineSamples))(
       "matches full HTML at every streaming prefix in %s",
       async (language, code) => {
         const highlighter = await getSharedHighlighter({
@@ -106,28 +112,3 @@ describe.each(["shiki-wasm", "highlights"] as const)(
     });
   },
 );
-
-describe("incremental Dalari highlighting (highlights)", () => {
-  beforeAll(() => disposeHighlighter());
-  afterAll(() => disposeHighlighter());
-
-  it("matches full HTML at every streaming prefix in dalari", async () => {
-    const code =
-      'term lexicon.dawn { en: "Dawn" }\npage p.intro {\n  en: """\n    {Opening}[h2]\n    """\n}\n';
-    const highlighter = await getSharedHighlighter({
-      langs: ["dalari" as never],
-      themes: ["pierre-dark", "pierre-light"],
-      preferredHighlighter: "highlights",
-    });
-    for (const theme of ["pierre-dark", "pierre-light"] as const) {
-      const highlight = createIncrementalHighlightedDocument(highlighter, "dalari", theme);
-      for (let end = 0; end <= code.length; end++) {
-        const text = code.slice(0, end);
-        expect(toHtml(highlight(text)), `${theme}, prefix ${end}`).toBe(
-          highlighter.codeToHtml(text, { lang: "dalari" as never, theme }),
-        );
-      }
-      highlight.dispose();
-    }
-  });
-});
