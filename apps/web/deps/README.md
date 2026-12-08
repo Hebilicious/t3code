@@ -14,6 +14,6 @@ To replace it, commit the change on `fork/t3-words`, bump `packages/words/packag
 
 Change it through the fork, never with a pnpm patch: the next tarball would drop the patch without a trace.
 
-## `@pierre/highlights` (`pierre-highlights-0.6.0-dalari.4-a205bbc2.tgz`)
+## `@pierre/highlights` (`pierre-highlights-0.6.0-dalari.6-626ac1fe.tgz`)
 
-The Highlights tarball comes from `Hebilicious/pierre` release `dalari-highlights-0.6.0-4` (commit `a205bbc2`, squash-merged to `main` as `a2cf9204`), adding the Dalari (`.dal` / `dalari`) WASM lexer. It is pinned in `pnpm-workspace.yaml` (`catalog` + `overrides`) so `apps/web`, desktop, and `apps/mobile` (`apps/mobile/modules/t3-highlights`, regenerated via `WASM2C=<wabt-1.0.42>/bin/wasm2c vp run --filter @t3tools/mobile generate:highlights`) share one Highlights build.
+The Highlights tarball comes from `Hebilicious/pierre` release `dalari-highlights-0.6.0-6` (commit `626ac1fe`), fixing Dalari diff-hunk closing triple-quote inversion (preserving `test` block highlighting) and adding `narrative`, `{for}`, `{table}`/`by`, and Typst heading/list markers. It is pinned in `pnpm-workspace.yaml` (`catalog` + `overrides`) so `apps/web`, desktop, and `apps/mobile` (`apps/mobile/modules/t3-highlights`, regenerated via `WASM2C=<wabt-1.0.42>/bin/wasm2c vp run --filter @t3tools/mobile generate:highlights`) share one Highlights build.
