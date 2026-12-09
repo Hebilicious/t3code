@@ -152,4 +152,43 @@ describe("effect-acp errors", () => {
       expect(error.message).not.toContain(secret);
     }),
   );
+
+  it("includes string data.details in AcpRequestError.message without altering protocol serialization", () => {
+    const withDetails = AcpError.AcpRequestError.fromProtocolError(
+      {
+        code: -32603,
+        message: "Internal error",
+        data: { details: "  mcp-client(nestor): initial connection failed  " },
+      },
+      { method: "session/new" },
+    );
+    expect(withDetails.message).toBe(
+      "Internal error: mcp-client(nestor): initial connection failed",
+    );
+    expect(withDetails.toProtocolError()).toMatchObject({
+      code: -32603,
+      message: "Internal error",
+      data: { details: "  mcp-client(nestor): initial connection failed  " },
+    });
+
+    const duplicateDetails = AcpError.AcpRequestError.internalError("Internal error", {
+      details: "Internal error",
+    });
+    expect(duplicateDetails.message).toBe("Internal error");
+
+    const blankDetails = AcpError.AcpRequestError.internalError("Internal error", {
+      details: "   ",
+    });
+    expect(blankDetails.message).toBe("Internal error");
+
+    const nonStringDetails = AcpError.AcpRequestError.internalError("Internal error", {
+      details: { statusCode: 500 },
+    });
+    expect(nonStringDetails.message).toBe("Internal error");
+
+    const emptyBaseMessage = AcpError.AcpRequestError.internalError("", {
+      details: "missing workspace",
+    });
+    expect(emptyBaseMessage.message).toBe("missing workspace");
+  });
 });
