@@ -261,6 +261,15 @@ export class AcpInputStreamEndedError extends Schema.TaggedError<AcpInputStreamE
   }
 }
 
+const requestErrorDetails = (data: unknown): string | undefined => {
+  if (typeof data !== "object" || data === null || Array.isArray(data) || !("details" in data)) {
+    return undefined;
+  }
+  if (typeof data.details !== "string") return undefined;
+  const trimmed = data.details.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+};
+
 export class AcpRequestError extends Schema.TaggedError<AcpRequestError>()("AcpRequestError", {
   code: AcpSchema.ErrorCode,
   errorMessage: Schema.String,
@@ -274,7 +283,11 @@ export class AcpRequestError extends Schema.TaggedError<AcpRequestError>()("AcpR
   cause: Schema.optionalKey(Schema.Defect()),
 }) {
   override get message() {
-    return this.errorMessage;
+    const details = requestErrorDetails(this.data);
+    if (details === undefined) return this.errorMessage;
+    const base = this.errorMessage.trim();
+    if (base.length === 0) return details;
+    return base === details ? this.errorMessage : `${this.errorMessage}: ${details}`;
   }
 
   static fromProtocolError(
