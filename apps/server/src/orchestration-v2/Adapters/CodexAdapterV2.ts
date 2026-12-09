@@ -1742,8 +1742,8 @@ export const CODEX_THREAD_CONFIG = {
   "features.concurrent_reasoning_summaries": true,
 } as const;
 
-// request_secret can wait an hour; keep Codex's MCP timeout above that.
-const CODEX_T3_MCP_TOOL_TIMEOUT_SEC = 65 * 60;
+// preview_open can wait 11 minutes; keep Codex's MCP timeout above that.
+const CODEX_T3_MCP_TOOL_TIMEOUT_SEC = 15 * 60;
 const CODEX_T3_MCP_SERVER = "t3-code";
 // Holds T3 tools Codex must call directly, never from Code Mode. Calls arrive as
 // `t3-code-direct.<tool>`; t3McpToolPresentation.ts must keep resolving that form.
@@ -1823,8 +1823,8 @@ function codexThreadRuntimeParams(input: {
               ...t3Server,
               disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
             },
-            // Code Mode can yield a blocking call to the model while it is still pending.
-            // Use plain tool calls so a wait or secret request holds the turn open.
+            // Code Mode can yield a blocking wait while pending, and keeping request_secret out of
+            // code_mode/deferred keeps it directly visible as a plain tool call.
             [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: {
               ...t3Server,
               enabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
