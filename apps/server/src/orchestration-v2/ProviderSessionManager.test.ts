@@ -3027,11 +3027,22 @@ it.effect(
 );
 
 it.effect.each([
-  { relationshipToParent: null, subagent: false },
-  { relationshipToParent: "subagent", subagent: true },
+  { label: "top-level", relationshipToParent: null, delegatedFrom: undefined, subagent: false },
+  { label: "fork", relationshipToParent: "fork", delegatedFrom: undefined, subagent: false },
+  { label: "subagent", relationshipToParent: "subagent", delegatedFrom: undefined, subagent: true },
+  {
+    label: "remote-delegated",
+    relationshipToParent: null,
+    delegatedFrom: {
+      environmentId: EnvironmentId.make("env-remote"),
+      threadId: ThreadId.make("thread-remote-parent"),
+      title: "Remote parent",
+    },
+    subagent: true,
+  },
 ] as const)(
-  "ProviderSessionManagerV2 marks MCP credentials of delegated children ($relationshipToParent)",
-  ({ relationshipToParent, subagent }) =>
+  "ProviderSessionManagerV2 marks MCP credentials of delegated children ($label)",
+  ({ relationshipToParent, delegatedFrom, subagent }) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       const mcpConfigs = yield* Ref.make<
@@ -3056,6 +3067,7 @@ it.effect.each([
               ...created,
               payload: {
                 ...created.payload,
+                ...(delegatedFrom === undefined ? {} : { delegatedFrom }),
                 lineage:
                   relationshipToParent === null
                     ? created.payload.lineage
@@ -3066,12 +3078,11 @@ it.effect.each([
         });
         yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
 
-        const token = (yield* Ref.get(mcpConfigs))[0]?.authorizationHeader.replace(
-          /^Bearer\s+/,
-          "",
-        );
+        const config = (yield* Ref.get(mcpConfigs))[0];
+        const token = config?.authorizationHeader.replace(/^Bearer\s+/, "");
         assert.isDefined(token);
         assert.equal((yield* registry.resolve(token!))?.thread.subagent, subagent);
+        assert.equal(config?.subagent === true, subagent);
         yield* manager.close(providerSessionId);
       });
 

@@ -463,7 +463,7 @@ it.effect("steers a running turn with its sender and the thread's MCP app model 
     assert.equal(steered.length, 1);
     assert.equal(
       steered[0]!.message.text,
-      '[T3 Code: the agent in T3 thread "thread:steer-sender" sent this message, not the user.]\n\nWhat did the app report?',
+      '[T3 Code: the agent in T3 thread "thread:steer-sender" sent this message to this independent top-level thread, not the user.]\n\nWhat did the app report?',
     );
     assert.deepEqual("appContext" in steered[0]! ? steered[0].appContext : undefined, [
       {
@@ -473,4 +473,96 @@ it.effect("steers a running turn with its sender and the thread's MCP app model 
       },
     ]);
   }),
+);
+
+it.effect(
+  "ProviderTurnControlServiceV2.steer distinguishes delegated child threads from independent top-level threads",
+  () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const parentThreadId = ThreadId.make("thread:steer-parent");
+      const childThreadId = ThreadId.make("thread:steer-child");
+      const sessionId = ProviderSessionId.make("provider-session:steer-child");
+      const providerTurnId = ProviderTurnId.make("provider-turn:steer-child");
+      const attemptId = RunAttemptId.make("run-attempt:steer-child");
+      const providerThread = {
+        id: ProviderThreadId.make("provider-thread:steer-child"),
+        driver,
+        providerInstanceId,
+        providerSessionId: sessionId,
+      } as OrchestrationV2ProviderThread;
+      const projection = makeProjection({
+        now,
+        threadId: childThreadId,
+        providerThread,
+        providerTurnId,
+        attemptId,
+      });
+      const steered: Array<ProviderAdapter.ProviderAdapterV2SteerInput> = [];
+      const runtime = {
+        instanceId: providerInstanceId,
+        driver,
+        providerSessionId: sessionId,
+        steerTurn: (input: ProviderAdapter.ProviderAdapterV2SteerInput) =>
+          Effect.sync(() => void steered.push(input)),
+      } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+      const layerControl = ProviderTurnControlService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            layerProjectionStore(() =>
+              Effect.succeed({
+                thread: {
+                  ...projection.thread,
+                  lineage: {
+                    parentThreadId,
+                    relationshipToParent: "subagent",
+                    rootThreadId: parentThreadId,
+                  },
+                },
+                providerThread,
+                providerTurn: projection.providerTurns[0],
+                attempt: projection.attempts[0],
+                message: {
+                  id: MessageId.make("message:steer-child"),
+                  text: "Keep it focused.",
+                  attachments: [],
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                  senderThreadId: parentThreadId,
+                } as unknown as NonNullable<
+                  ProjectionStore.ProjectionProviderControlContext["message"]
+                >,
+                run: {
+                  id: RunId.make("run:steer-child"),
+                  status: "running",
+                  activeAttemptId: attemptId,
+                } as OrchestrationV2Run,
+              }),
+            ),
+            layerSessions(sessionId, runtime),
+            Layer.mock(EventSink.EventSinkV2)({}),
+            Layer.mock(McpAppModelContext.McpAppModelContext)({
+              forThread: () => Effect.succeed([]),
+            }),
+          ),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
+        yield* control.steer({
+          threadId: childThreadId,
+          providerSessionId: sessionId,
+          providerThreadId: providerThread.id,
+          providerTurnId,
+          messageId: MessageId.make("message:steer-child"),
+        });
+      }).pipe(Effect.provide(layerControl));
+
+      assert.equal(steered.length, 1);
+      assert.equal(
+        steered[0]!.message.text,
+        '[T3 Code: the agent in T3 thread "thread:steer-parent" sent this message to this delegated child thread, not the user.]\n\nKeep it focused.',
+      );
+    }),
 );

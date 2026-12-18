@@ -4138,3 +4138,85 @@ effectIt.effect("rejects citation expansion before opening a provider session", 
     expect(harness.projection().messages[0]?.text).toBe(text);
   }),
 );
+
+effectIt.effect.each([
+  {
+    label: "independent top-level thread launched by another thread",
+    lineage: {
+      parentThreadId: null,
+      relationshipToParent: null,
+      rootThreadId: ThreadId.make("thread:local-command"),
+    },
+    delegatedFrom: undefined,
+    expectedBanner:
+      '[T3 Code: the agent in T3 thread "thread:sender" sent this message to this independent top-level thread, not the user.]',
+  },
+  {
+    label: "forked top-level thread messaged by another thread",
+    lineage: {
+      parentThreadId: ThreadId.make("thread:source"),
+      relationshipToParent: "fork",
+      rootThreadId: ThreadId.make("thread:source"),
+    },
+    delegatedFrom: undefined,
+    expectedBanner:
+      '[T3 Code: the agent in T3 thread "thread:sender" sent this message to this independent top-level thread, not the user.]',
+  },
+  {
+    label: "local delegated child thread",
+    lineage: {
+      parentThreadId: ThreadId.make("thread:sender"),
+      relationshipToParent: "subagent",
+      rootThreadId: ThreadId.make("thread:sender"),
+    },
+    delegatedFrom: undefined,
+    expectedBanner:
+      '[T3 Code: the agent in T3 thread "thread:sender" sent this message to this delegated child thread, not the user.]',
+  },
+  {
+    label: "remote delegated child thread",
+    lineage: {
+      parentThreadId: null,
+      relationshipToParent: null,
+      rootThreadId: ThreadId.make("thread:local-command"),
+    },
+    delegatedFrom: {
+      environmentId: EnvironmentId.make("env:remote"),
+      threadId: ThreadId.make("thread:remote-parent"),
+      title: "Remote parent",
+    },
+    expectedBanner:
+      '[T3 Code: the agent in T3 thread "thread:sender" sent this message to this delegated child thread, not the user.]',
+  },
+] as const)(
+  "frames agent-sent prompts according to thread role ($label)",
+  ({ lineage, delegatedFrom, expectedBanner }) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "Run $no-comments on this branch.",
+        previousTurn: { runStatus: "completed", turnStatus: "completed" },
+      });
+      const current = harness.projection();
+      harness.setProjection({
+        ...current,
+        thread: {
+          ...current.thread,
+          lineage,
+          ...(delegatedFrom === undefined ? {} : { delegatedFrom }),
+        },
+        messages: current.messages.map((message) => ({
+          ...message,
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: ThreadId.make("thread:sender"),
+        })),
+      });
+
+      yield* harness.start;
+
+      expect(harness.startRootRun).toHaveBeenCalledOnce();
+      expect(harness.startRootRun.mock.calls[0]?.[0].message.text).toBe(
+        `${expectedBanner}\n\nRun $no-comments on this branch.`,
+      );
+    }),
+);

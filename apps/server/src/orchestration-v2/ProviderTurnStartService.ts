@@ -6,6 +6,7 @@ import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCi
 import {
   CommandId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+  isDelegatedAppThread,
   latestProviderTurnForAttempt,
   withMessageSenderNote,
   type CheckpointId,
@@ -1372,12 +1373,14 @@ export const layer: Layer.Layer<
       });
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
+      const delegatedChild = isDelegatedAppThread(projection.thread);
       const messageText = withMessageSenderNote(
         providerMessage,
         projectComposerContextForProvider({
           text: providerMessage.text,
           records: providerMessage.context?.records ?? [],
         }),
+        { delegatedChild },
       );
       const slashCommand = isSlashCommandMessage(providerMessage);
       const goalDriver =
@@ -1544,7 +1547,7 @@ export const layer: Layer.Layer<
                       !legacyRecoveredRunIds.has(item.runId)));
                 if (item.runId === run.id || (!acceptedNatively && !deliveredItemIds.has(item.id)))
                   return sum;
-                const historical = historicalMessage(item);
+                const historical = historicalMessage(item, { delegatedChild });
                 const nativeAttachments =
                   item.type === "user_message" && acceptedNatively
                     ? attachmentTokenAllowance(item.attachments)
@@ -1632,6 +1635,7 @@ export const layer: Layer.Layer<
                     strategy: "delta_since_target_last_seen",
                     items: missedItems,
                     runs: projection.runs,
+                    delegatedChild,
                     createdAt: yield* DateTime.now,
                   }),
                 ];
@@ -1681,6 +1685,7 @@ export const layer: Layer.Layer<
             coveredRunOrdinals: { from, to: Math.max(from, run.ordinal - 1) },
             strategy: "full_thread_summary",
             runs: projection.runs,
+            delegatedChild,
             items: [
               ...(boundary === 0
                 ? yield* ContextHandoffService.readInheritedHandoffItems(
@@ -1929,6 +1934,7 @@ export const layer: Layer.Layer<
             strategy: "full_thread_summary",
             items: sourceItems,
             runs: sourceProjection.runs,
+            delegatedChild,
             createdAt,
           });
           const loaded = yield* loadFromProvider(

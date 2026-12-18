@@ -1,5 +1,6 @@
 import type {
   ChatAttachment,
+  MessageSenderNoteOptions,
   ModelSelection,
   OrchestrationV2ThreadProjection,
   ThreadTokenUsageSnapshot,
@@ -147,11 +148,12 @@ export function limitCommandOutput(item: OrchestrationV2TurnItem): Orchestration
 
 export function historicalMessage(
   item: OrchestrationV2TurnItem,
+  options?: MessageSenderNoteOptions,
 ): OrchestrationV2HistoricalMessage | null {
   let text: string;
   switch (item.type) {
     case "user_message":
-      text = withMessageSenderNote(item, item.text);
+      text = withMessageSenderNote(item, item.text, options);
       break;
     case "assistant_message":
       text = item.text;

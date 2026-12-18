@@ -1052,6 +1052,7 @@ describe("ClaudeAdapterV2 T3 tool instructions", () => {
   const options = (input: {
     readonly mcp: boolean;
     readonly deviceToolsAvailable: boolean;
+    readonly delegatedChild?: boolean;
     readonly agentFeedback?: "off" | "on-request" | "auto";
   }) =>
     ClaudeAdapterV2.makeClaudeQueryOptions({
@@ -1066,6 +1067,7 @@ describe("ClaudeAdapterV2 T3 tool instructions", () => {
         ? { mcpServers: { "t3-code": { type: "http" as const, url: "http://127.0.0.1/mcp" } } }
         : {}),
       deviceToolsAvailable: input.deviceToolsAvailable,
+      ...(input.delegatedChild === undefined ? {} : { delegatedChild: input.delegatedChild }),
       agentFeedback: input.agentFeedback ?? "off",
       environment: {},
     });
@@ -1092,6 +1094,20 @@ describe("ClaudeAdapterV2 T3 tool instructions", () => {
     );
     assert.isFalse(feedback(true, "off"));
     assert.isFalse(feedback(false, "auto"));
+  });
+
+  it("includes the child-only subagent rule only for delegated child threads", () => {
+    const childRule =
+      "As a subagent or child, do the work yourself. Start no subagents unless your task says to.";
+    assert.notInclude(append({ mcp: true, deviceToolsAvailable: false }), childRule);
+    assert.notInclude(
+      append({ mcp: true, deviceToolsAvailable: false, delegatedChild: false }),
+      childRule,
+    );
+    assert.include(
+      append({ mcp: true, deviceToolsAvailable: false, delegatedChild: true }),
+      childRule,
+    );
   });
 
   it("gives native subagents the device block only in a session with device access", async () => {

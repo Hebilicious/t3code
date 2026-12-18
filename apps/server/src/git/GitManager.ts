@@ -31,6 +31,7 @@ import {
   GitRunStackedActionInput,
   GitRunStackedActionResult,
   GitStackedAction,
+  isDelegatedAppThread,
   VcsStatusInput,
   type VcsStatusLocalResult,
   type VcsStatusRemoteResult,
@@ -947,7 +948,10 @@ export const make = Effect.gen(function* () {
       const { thread, runs, visibleTurnItems } = yield* threads.getThreadProjection(threadId);
       const selected = selectHistory({
         messages: visibleTurnItems.flatMap(
-          ({ item }) => historicalMessage(limitCommandOutput(item)) ?? [],
+          ({ item }) =>
+            historicalMessage(limitCommandOutput(item), {
+              delegatedChild: isDelegatedAppThread(thread),
+            }) ?? [],
         ),
         coverage: "Digest of the thread that made this change, oldest first.",
         budget: PR_THREAD_CONTEXT_BYTES,
