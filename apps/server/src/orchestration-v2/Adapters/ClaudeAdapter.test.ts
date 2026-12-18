@@ -943,6 +943,26 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.notInclude(encodeJsonString(logged), "secret-settings-key");
   });
 
+  it("includes the child-only subagent rule only for delegated child threads", () => {
+    const childRule =
+      "As a subagent or child, do the work yourself. Start no subagents unless your task says to.";
+    const appendFor = (delegatedChild?: boolean) => {
+      const opts = ClaudeAdapter.makeClaudeQueryOptions({
+        modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+        nativeThreadId: "native-thread-claude-delegated-rule",
+        resume: false,
+        cwd: "/workspace",
+        mcpServers: { "t3-code": { type: "http" as const, url: "http://127.0.0.1/mcp" } },
+        ...(delegatedChild === undefined ? {} : { delegatedChild }),
+        environment: {},
+      });
+      return (opts.systemPrompt as { readonly append?: string }).append ?? "";
+    };
+    assert.notInclude(appendFor(), childRule);
+    assert.notInclude(appendFor(false), childRule);
+    assert.include(appendFor(true), childRule);
+  });
+
   it("gives native subagents browser and device blocks only with the corresponding access", async () => {
     const NOT_INSTALLED_BROWSER_RULE =
       "A browser tool that project docs name but that is not installed is no reason to switch: use preview, and do not install it.";

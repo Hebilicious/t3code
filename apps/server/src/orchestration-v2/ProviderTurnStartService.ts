@@ -1845,6 +1845,7 @@ export const layer: Layer.Layer<
       });
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
+      const delegatedChild = isDelegatedAppThread(projection.thread);
       const slashCommand = isSlashCommandMessage(providerMessage);
       const goalDriver =
         session.driver === "codex" ||
@@ -1873,6 +1874,7 @@ export const layer: Layer.Layer<
         providerMessage: promptMessage,
         manualResume,
         session,
+        delegatedChild,
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
       const userText =
@@ -2127,7 +2129,7 @@ export const layer: Layer.Layer<
                   !rolledBackRunIds.has(item.runId)));
             if (item.runId === run.id || (!acceptedNatively && !deliveredItemIds.has(item.id)))
               return 0;
-            const historical = historicalMessage(item);
+            const historical = historicalMessage(item, { delegatedChild });
             const nativeAttachments =
               item.type === "user_message" && acceptedNatively
                 ? attachmentTokenAllowance(item.attachments)
@@ -2211,6 +2213,7 @@ export const layer: Layer.Layer<
                     strategy: "delta_since_target_last_seen",
                     items: historyWithPromptReference(missedItems),
                     runs: projection.runs,
+                    delegatedChild,
                     createdAt: yield* DateTime.now,
                   }),
                 ];
@@ -2298,6 +2301,7 @@ export const layer: Layer.Layer<
             coveredRunOrdinals: { from, to },
             strategy: "full_thread_summary",
             runs,
+            delegatedChild,
             items,
             createdAt,
           });
@@ -2533,6 +2537,7 @@ export const layer: Layer.Layer<
             strategy: "full_thread_summary",
             items: sourceItems,
             runs: sourceProjection.runs,
+            delegatedChild,
             createdAt,
           });
           const loaded = yield* loadFromProvider(

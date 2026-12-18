@@ -1056,4 +1056,53 @@ describe("Pi skill references", () => {
       assert.isUndefined(await hook({ text }, { ui: { notify: assert.fail } }));
     }
   });
+  it("includes the child-only subagent rule in before_agent_start only when T3_PI_SUBAGENT is 1", async () => {
+    const childRule =
+      "As a subagent or child, do the work yourself. Start no subagents unless your task says to.";
+    const runHook = async (env: Record<string, string>) => {
+      const hooks: Array<
+        (
+          event: { systemPrompt: string },
+          ctx: { isProjectTrusted: () => boolean },
+        ) => { systemPrompt?: string } | undefined
+      > = [];
+      const source = NodeModule.stripTypeScriptTypes(
+        PI_T3_MCP_EXTENSION_SOURCE.replace(/^import .*;$/gm, "").replace(
+          "export default async function",
+          "async function",
+        ),
+      );
+      await NodeVM.runInNewContext(`${source}\nt3McpExtension(pi)`, {
+        process: { env, argv: [] },
+        fetch: async () =>
+          new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: [] } }), {
+            headers: { "content-type": "application/json" },
+          }),
+        AbortSignal,
+        Buffer,
+        pi: {
+          on: (
+            name: string,
+            handler: (
+              event: { systemPrompt: string },
+              ctx: { isProjectTrusted: () => boolean },
+            ) => { systemPrompt?: string } | undefined,
+          ) => {
+            if (name === "before_agent_start") hooks.push(handler);
+          },
+          registerCommand: () => {},
+          registerTool: () => {},
+          getAllTools: () => [],
+          getActiveTools: () => [],
+          setActiveTools: () => {},
+        },
+      });
+      const result = hooks.at(-1)?.({ systemPrompt: "BASE" }, { isProjectTrusted: () => true });
+      return result?.systemPrompt ?? "";
+    };
+
+    const baseEnv = { T3_MCP_URL: "http://127.0.0.1/mcp", T3_MCP_BEARER_TOKEN: "tok" };
+    assert.notInclude(await runHook(baseEnv), childRule);
+    assert.include(await runHook({ ...baseEnv, T3_PI_SUBAGENT: "1" }), childRule);
+  });
 });

@@ -6,6 +6,8 @@ import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   t3AcpPromptWithInstructions,
+  t3CodeOrchestrationInstructions,
+  t3CodeOrchestrationSections,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
 } from "./orchestrationInstructions.ts";
@@ -192,5 +194,79 @@ describe("T3 device instructions", () => {
 
     const prose = "Why does <t3_code_instructions> show up in chat?";
     assert.equal(stripT3PromptInstructions(prose), prose);
+  });
+});
+
+describe("delegated child subagent rule gating", () => {
+  const childRule =
+    "As a subagent or child, do the work yourself. Start no subagents unless your task says to.";
+
+  it("omits the child-only rule from top-level orchestration instructions and includes it for delegated children", () => {
+    assert.notInclude(T3_CODE_ORCHESTRATION_INSTRUCTIONS, childRule);
+    assert.notInclude(t3CodeOrchestrationInstructions({ delegatedChild: false }), childRule);
+    assert.include(t3CodeOrchestrationInstructions({ delegatedChild: true }), childRule);
+
+    for (const nativeSubagents of [true, false]) {
+      for (const delegatedChild of [false, true]) {
+        const sections = t3CodeOrchestrationSections({ nativeSubagents, delegatedChild });
+        for (const section of sections) {
+          assert.isAtMost(Buffer.byteLength(section, "utf8"), 4_000);
+        }
+      }
+    }
+  });
+
+  it("gates the child-only rule in ACP, Cursor, and OpenCode instruction helpers", () => {
+    const baseState = {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: false,
+    } as const;
+    assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state: baseState }), childRule);
+    assert.notInclude(
+      t3AcpPromptWithInstructions({
+        prompt: "Hi.",
+        state: { ...baseState, delegatedChild: false },
+      }),
+      childRule,
+    );
+    assert.include(
+      t3AcpPromptWithInstructions({
+        prompt: "Hi.",
+        state: { ...baseState, delegatedChild: true },
+      }),
+      childRule,
+    );
+
+    assert.notInclude(
+      t3OrchestrationPrompt({
+        prompt: "Hi.",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        hasBrowserTools: false,
+        orchestrationDelivered: false,
+        deviceInstructionsDelivered: false,
+        browserInstructionsDelivered: false,
+        delegatedChild: false,
+      }),
+      childRule,
+    );
+    assert.include(
+      t3OrchestrationPrompt({
+        prompt: "Hi.",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        hasBrowserTools: false,
+        orchestrationDelivered: false,
+        deviceInstructionsDelivered: false,
+        browserInstructionsDelivered: false,
+        delegatedChild: true,
+      }),
+      childRule,
+    );
+
+    assert.notInclude(t3OrchestrationSystemPrompt(true, false, false, false) ?? "", childRule);
+    assert.include(t3OrchestrationSystemPrompt(true, false, false, true) ?? "", childRule);
   });
 });

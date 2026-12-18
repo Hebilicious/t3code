@@ -127,6 +127,7 @@ import {
   ClaudeSettings,
   TrimmedNonEmptyString,
   isCompactionCommandMessage,
+  isDelegatedAppThread,
   parseGoalCommand,
   type MessageId,
   mcpServerVariableRecord,
@@ -1809,10 +1810,7 @@ export const makeClaudeQueryRunner = (
         ...sdkOptions,
         ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
         env: {
-          ...withAgentResourceAttributes(
-            sdkOptions.env ?? hostEnvironment,
-            input.resourceIdentity,
-          ),
+          ...withAgentResourceAttributes(sdkOptions.env ?? hostEnvironment, input.resourceIdentity),
           // The CLI would re-run a failed request by itself, then run the resume prompt as a second turn.
           ...(input.resume && !endsOnFailedRequest
             ? {
@@ -2708,6 +2706,8 @@ export function makeClaudeQueryOptions(input: {
   /** The thread's T3 MCP session holds the `device` capability. */
   readonly deviceToolsAvailable?: boolean;
   readonly homeWidgetsAvailable?: boolean;
+  /** True only for delegated child threads; top-level threads stay free to spawn subagents. */
+  readonly delegatedChild?: boolean;
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
@@ -2885,6 +2885,7 @@ export function makeClaudeQueryOptions(input: {
             ? ""
             : t3CodeOrchestrationInstructions({
                 widgetRouting: input.homeWidgetsAvailable === true,
+                delegatedChild: input.delegatedChild,
               }) +
               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
               CLAUDE_SEND_TO_USER_INSTRUCTIONS +
@@ -15726,6 +15727,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               yield* Effect.serviceOption(FeatureFlags.FeatureFlags),
               (flags) => flags.homeWidgets,
             ),
+            delegatedChild: isDelegatedAppThread(turnInput.appThread),
             permissionMode: queryPolicy.permissionMode,
             ...(queryPolicy.allowDangerouslySkipPermissions === undefined
               ? {}

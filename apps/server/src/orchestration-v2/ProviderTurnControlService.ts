@@ -1,6 +1,7 @@
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
+  isDelegatedAppThread,
   MessageId,
   type ModelSelection,
   type NodeId,
@@ -455,6 +456,11 @@ export const layer: Layer.Layer<
                     text: message.text,
                     records: message.context?.records ?? [],
                   }),
+                  {
+                    delegatedChild:
+                      loaded.context.thread !== undefined &&
+                      isDelegatedAppThread(loaded.context.thread),
+                  },
                 ),
                 attachments: message.attachments,
                 createdBy: message.createdBy,

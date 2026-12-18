@@ -2204,6 +2204,70 @@ it.effect(
     }),
 );
 
+it.effect.each([
+  { label: "top-level", relationshipToParent: null, delegatedFrom: undefined, subagent: false },
+  { label: "fork", relationshipToParent: "fork", delegatedFrom: undefined, subagent: false },
+  { label: "subagent", relationshipToParent: "subagent", delegatedFrom: undefined, subagent: true },
+  {
+    label: "remote-delegated",
+    relationshipToParent: null,
+    delegatedFrom: {
+      environmentId: EnvironmentId.make("env-remote"),
+      threadId: ThreadId.make("thread-remote-parent"),
+      title: "Remote parent",
+    },
+    subagent: true,
+  },
+] as const)(
+  "ProviderSessionManagerV2 marks MCP credentials of delegated children ($label)",
+  ({ relationshipToParent, delegatedFrom, subagent }) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const mcpConfigs = yield* Ref.make<
+        ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+      >([]);
+      const effect = Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const registry = yield* McpSessionRegistry.McpSessionRegistry;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-provider-session-manager-mcp-lineage");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        const created = yield* makeThreadCreatedEvent({ idAllocator, threadId, now });
+        const parentThreadId = ThreadId.make("thread-provider-session-manager-mcp-parent");
+        yield* eventSink.write({
+          events: [
+            {
+              ...created,
+              payload: {
+                ...created.payload,
+                ...(delegatedFrom === undefined ? {} : { delegatedFrom }),
+                lineage:
+                  relationshipToParent === null
+                    ? created.payload.lineage
+                    : { parentThreadId, relationshipToParent, rootThreadId: parentThreadId },
+              },
+            },
+          ],
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+        const config = (yield* Ref.get(mcpConfigs))[0];
+        const token = config?.authorizationHeader.replace(/^Bearer\s+/, "");
+        assert.isDefined(token);
+        assert.equal((yield* registry.resolve(token!))?.thread.subagent, subagent);
+        assert.equal(config?.subagent === true, subagent);
+        yield* manager.close(providerSessionId);
+      });
+
+      yield* effect.pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1_000, mcpConfigs })));
+    }),
+);
+
 it.effect(
   "ProviderSessionManagerV2 withholds the preview capability when agent browser access is off",
   () =>
