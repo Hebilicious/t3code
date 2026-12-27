@@ -72,3 +72,42 @@ it.each(SAMPLES)("highlights $name in $hint", async ({ code, hint }) => {
     expect(new Set(tokens.flat().map((token) => token.color)).size).toBeGreaterThan(1);
   }
 });
+
+it("highlights Spec 0.3 Dalari keywords and raw literals", async () => {
+  const code = [
+    "axis region { north }",
+    'external demo.feed { from: "data/feed.json" }',
+    'export demo.out { template: r"""rate={demo.rate}""" }',
+    "machine demo.counter { on tick(s: State) when s.count < 10 { set: { count: 1 } } }",
+    "property demo.bounded on demo.counter { always: s.active implies eventually s.count == 10 }",
+    "couple demo.pair(a: State, b: State) { where: a.count == b.count }",
+  ].join("\n");
+  const highlighter = await getSyntaxHighlighterPromise("dalari");
+  const { tokens } = highlighter.codeToTokens(code, {
+    lang: "dalari",
+    theme: resolveDiffThemeName("dark"),
+  });
+  const byLine = tokens.map((line) =>
+    line.map((token) => ({ text: token.content.trim(), color: token.color })),
+  );
+  for (const [lineIndex, keyword] of [
+    [0, "axis"],
+    [1, "external"],
+    [2, "export"],
+    [3, "machine"],
+    [4, "property"],
+    [5, "couple"],
+  ] as const) {
+    expect(byLine[lineIndex]?.[0]).toEqual({ text: keyword, color: "#ff00ff" });
+  }
+  const { tokens: lightTokens } = highlighter.codeToTokens(code, {
+    lang: "dalari",
+    theme: resolveDiffThemeName("light"),
+  });
+  const stringToken = lightTokens[1]?.find((token) => token.content.trim() === '"data/feed.json"');
+  const rawToken = lightTokens[2]?.find(
+    (token) => token.content.trim() === 'r"""rate={demo.rate}"""',
+  );
+  expect(stringToken?.color).toBeDefined();
+  expect(rawToken).toMatchObject({ color: stringToken?.color });
+});

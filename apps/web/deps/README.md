@@ -14,6 +14,6 @@ To replace it, commit the change on `fork/t3-words`, bump `packages/words/packag
 
 Change it through the fork, never with a pnpm patch: the next tarball would drop the patch without a trace.
 
-## `@pierre/highlights` (`pierre-highlights-0.6.0-dalari.6-626ac1fe.tgz`)
+## `@pierre/highlights` (`pierre-highlights-0.7.0-dalari.1-950c1366.tgz`)
 
-The Highlights tarball comes from `Hebilicious/pierre` release `dalari-highlights-0.6.0-6` (commit `626ac1fe`), fixing Dalari diff-hunk closing triple-quote inversion (preserving `test` block highlighting) and adding `narrative`, `{for}`, `{table}`/`by`, and Typst heading/list markers. It is pinned in `pnpm-workspace.yaml` (`catalog` + `overrides`) so `apps/web`, desktop, and `apps/mobile` (`apps/mobile/modules/t3-highlights`, regenerated via `WASM2C=<wabt-1.0.42>/bin/wasm2c vp run --filter @t3tools/mobile generate:highlights`) share one Highlights build.
+The Highlights tarball comes from `Hebilicious/pierre` release `dalari-highlights-0.7.0-1` (commit `950c1366`), merging upstream `highlights-v0.7.0` (including `#1429` lexer boundary fixes) and syncing `dalari.wat` to Spec 0.3 syntax (`axis`, `exclude`, `external`, `export` + raw literals, `machine`/`on`/`when`, `property`/`implies`/`eventually`/`within`/`asOf`/`under`, `couple`, `null`, `?`, named `test`). It is pinned in `pnpm-workspace.yaml` (`catalog` + `overrides`) so `apps/web`, desktop, and `apps/mobile` (`apps/mobile/modules/t3-highlights`, regenerated via `WASM2C=<wabt-1.0.42>/bin/wasm2c vp run --filter @t3tools/mobile generate:highlights`) share one Highlights build.

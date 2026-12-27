@@ -319,7 +319,7 @@ overrides:
   '@ff-labs/fff-node': 0.11.0
   '@legendapp/list': 3.9.0
   '@pierre/diffs': 1.7.0-beta.4
-  '@pierre/highlights': file:apps/web/deps/pierre-highlights-0.6.0-dalari.6-626ac1fe.tgz
+  '@pierre/highlights': file:apps/web/deps/pierre-highlights-0.7.0-dalari.1-950c1366.tgz
   '@react-native-menu/menu': 2.0.0
   '@react-navigation/native-stack': 7.21.0
   dbus-next: 0.10.2
@@ -638,8 +638,8 @@ importers:
         specifier: 1.7.0-beta.4
         version: 1.7.0-beta.4(patch_hash=4a3b0ade235b33e36d889a3839aa1e844b443e9e3f4b51aa585d4b9824460f30)(@shikijs/themes@4.2.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@pierre/highlights':
-        specifier: file:../web/deps/pierre-highlights-0.6.0-dalari.6-626ac1fe.tgz
-        version: file:apps/web/deps/pierre-highlights-0.6.0-dalari.6-626ac1fe.tgz
+        specifier: file:../web/deps/pierre-highlights-0.7.0-dalari.1-950c1366.tgz
+        version: file:apps/web/deps/pierre-highlights-0.7.0-dalari.1-950c1366.tgz
       '@react-native-menu/menu':
         specifier: 2.0.0
         version: 2.0.0(patch_hash=6872ba71b9847c5a0210b1b896923dadc3860faedfe28d9f062bcedfe786ef1d)(react-native@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(bufferutil@4.1.0)(supports-color@8.1.1)(utf-8-validate@6.0.6))(@types/react@19.3.0)(bufferutil@4.1.0)(react@19.3.0)(supports-color@8.1.1)(utf-8-validate@6.0.6))(react@19.3.0)
@@ -6878,9 +6878,9 @@ packages:
       react-dom:
         optional: true
 
-  '@pierre/highlights@file:apps/web/deps/pierre-highlights-0.6.0-dalari.6-626ac1fe.tgz':
-    resolution: {integrity: sha512-maKSIIK9kYSjI5ttEsJCnTcEwAMlmGjEDDMrRD067VCULbbgyjU7vuVziIeRKjvEkXWM3G+bo4y9dk/Ep0N7gQ==, tarball: file:apps/web/deps/pierre-highlights-0.6.0-dalari.6-626ac1fe.tgz}
-    version: 0.6.0
+  '@pierre/highlights@file:apps/web/deps/pierre-highlights-0.7.0-dalari.1-950c1366.tgz':
+    resolution: {integrity: sha512-7fd02dN8MAJIifoeLNQ5Ka+7ruF/VBwoPSfQC/d4uN0IPQ1k/Je50nIuMUvlVP0wRm/w/JmfVrCri9XEidFxyw==, tarball: file:apps/web/deps/pierre-highlights-0.7.0-dalari.1-950c1366.tgz}
+    version: 0.7.0
 
   '@pierre/patches@0.0.1':
     resolution: {integrity: sha512-NycJQVQNuqmBdr7u1LsUcmkiIz1fRm9xhWZyRbm21oJYd0MVVCa45t9Lsuj5IKrTMBonxOuh4LMv+R3BpL4bmQ==}
@@ -18565,7 +18565,7 @@ snapshots:
 
   '@pierre/diffs@1.7.0-beta.4(patch_hash=4a3b0ade235b33e36d889a3839aa1e844b443e9e3f4b51aa585d4b9824460f30)(@shikijs/themes@4.2.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)':
     dependencies:
-      '@pierre/highlights': file:apps/web/deps/pierre-highlights-0.6.0-dalari.6-626ac1fe.tgz
+      '@pierre/highlights': file:apps/web/deps/pierre-highlights-0.7.0-dalari.1-950c1366.tgz
       '@pierre/patches': 0.0.1
       '@pierre/theme': 2.0.0
       '@pierre/theming': 1.0.2(@pierre/theme@2.0.0)(@shikijs/themes@4.2.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(shiki@4.2.0)
@@ -18579,7 +18579,7 @@ snapshots:
     transitivePeerDependencies:
       - '@shikijs/themes'
 
-  '@pierre/highlights@file:apps/web/deps/pierre-highlights-0.6.0-dalari.6-626ac1fe.tgz': {}
+  '@pierre/highlights@file:apps/web/deps/pierre-highlights-0.7.0-dalari.1-950c1366.tgz': {}
 
   '@pierre/patches@0.0.1': {}
 
@@ -18608,7 +18608,7 @@ snapshots:
 
   '@pierre/words@file:apps/web/deps/pierre-words-0.2.2-t3.4-7c04b7f1.tgz(react@19.3.0)':
     dependencies:
-      '@pierre/highlights': file:apps/web/deps/pierre-highlights-0.6.0-dalari.6-626ac1fe.tgz
+      '@pierre/highlights': file:apps/web/deps/pierre-highlights-0.7.0-dalari.1-950c1366.tgz
     optionalDependencies:
       react: 19.3.0
 
