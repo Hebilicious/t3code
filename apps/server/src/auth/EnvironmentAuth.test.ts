@@ -593,6 +593,110 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
     );
 
+    it.effect("renews paired browser cookie sessions while used, and not desktop bootstrap", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const sessions = yield* SessionStore.SessionStore;
+        const day = 24 * 60 * 60 * 1000;
+        const pairBrowser = () =>
+          serverAuth
+            .issuePairingCredential()
+            .pipe(
+              Effect.flatMap((pairing) =>
+                serverAuth.createBrowserSession(pairing.credential, requestMetadata),
+              ),
+            );
+        const authenticate = (sessionToken: string) =>
+          serverAuth
+            .authenticateHttpRequest(makeCookieRequest(sessions.cookieName, sessionToken))
+            .pipe(
+              Effect.map((session) => ({
+                expiresAt: session.expiresAt?.epochMilliseconds ?? null,
+                renewed: session.renewed ?? false,
+              })),
+              Effect.catchTags({
+                ServerAuthInvalidCredentialError: () => Effect.succeed("refused" as const),
+              }),
+            );
+        const sessionState = (sessionToken: string) =>
+          serverAuth.getSessionState(makeCookieRequest(sessions.cookieName, sessionToken));
+
+        const issuedAt = (yield* DateTime.now).epochMilliseconds;
+        const used = yield* pairBrowser();
+        const idle = yield* pairBrowser();
+        const revoked = yield* pairBrowser();
+        const startup = yield* serverAuth
+          .issueStartupPairingCredential()
+          .pipe(
+            Effect.flatMap((credential) =>
+              serverAuth.createBrowserSession(credential.credential, requestMetadata),
+            ),
+          );
+        const desktop = yield* serverAuth.createBrowserSession(
+          "desktop-bootstrap-token",
+          requestMetadata,
+        );
+
+        // Within a day of its full lifetime, use leaves the session expiry alone.
+        yield* TestClock.adjust("12 hours");
+        expect(yield* authenticate(used.sessionToken)).toEqual({
+          expiresAt: issuedAt + 30 * day,
+          renewed: false,
+        });
+
+        // Day 20: paired and startup browser sessions slide forward; desktop does not.
+        yield* TestClock.adjust("468 hours");
+        expect(yield* authenticate(used.sessionToken)).toEqual({
+          expiresAt: issuedAt + 50 * day,
+          renewed: true,
+        });
+        // A second request right away does not renew again.
+        expect(yield* authenticate(used.sessionToken)).toEqual({
+          expiresAt: issuedAt + 50 * day,
+          renewed: false,
+        });
+        const startupState = yield* sessionState(startup.sessionToken);
+        expect(startupState.authenticated).toBe(true);
+        if (startupState.authenticated) {
+          expect(startupState.expiresAt?.epochMilliseconds).toBe(issuedAt + 50 * day);
+        }
+        expect(yield* authenticate(desktop.sessionToken)).toEqual({
+          expiresAt: issuedAt + 30 * day,
+          renewed: false,
+        });
+
+        const revokedSession = yield* sessions.verify(revoked.sessionToken);
+        expect(yield* serverAuth.revokeSession(revokedSession.sessionId)).toBe(true);
+        expect(yield* authenticate(revoked.sessionToken)).toBe("refused");
+
+        // Day 40: past the original 30-day token exp, only renewed browser sessions remain valid.
+        yield* TestClock.adjust("20 days");
+        expect(yield* authenticate(used.sessionToken)).toEqual({
+          expiresAt: issuedAt + 70 * day,
+          renewed: true,
+        });
+        expect(yield* authenticate(startup.sessionToken)).toEqual({
+          expiresAt: issuedAt + 70 * day,
+          renewed: true,
+        });
+        expect(yield* authenticate(idle.sessionToken)).toBe("refused");
+        expect(yield* authenticate(desktop.sessionToken)).toBe("refused");
+        expect(yield* authenticate(revoked.sessionToken)).toBe("refused");
+
+        // Still expires after 30 days of inactivity.
+        yield* TestClock.adjust("30 days");
+        expect(yield* authenticate(used.sessionToken)).toBe("refused");
+      }).pipe(
+        Effect.provide(
+          layerEnvironmentAuth({
+            mode: "web",
+            host: "192.168.1.50",
+            desktopBootstrapToken: "desktop-bootstrap-token",
+          }),
+        ),
+      ),
+    );
+
     it.effect("issues an MCP client session with a chosen lifetime and access level", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;

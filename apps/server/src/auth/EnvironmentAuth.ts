@@ -94,6 +94,7 @@ const PEER_LINK_RENEWAL_STEP = Duration.days(1);
 // the device stays signed in while used. One idle for the whole window pairs again.
 const RENEWABLE_ACCESS_TOKEN_TTL = Duration.hours(1);
 const RENEWABLE_SESSION_WINDOW = Duration.days(30);
+const BROWSER_SESSION_RENEWAL_STEP = Duration.days(1);
 const PAIRING_LINK_SUBJECT = "one-time-token";
 
 export interface McpClientSession {
@@ -119,6 +120,8 @@ export interface AuthenticatedSession {
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
   readonly proofKeyThumbprint?: string;
   readonly expiresAt?: DateTime.DateTime;
+  readonly renewable?: true;
+  readonly renewed?: true;
 }
 
 const serverAuthInternalErrorContext = {
@@ -857,6 +860,7 @@ export const make = Effect.gen(function* () {
         scopes: session.scopes,
         ...(session.proofKeyThumbprint ? { proofKeyThumbprint: session.proofKeyThumbprint } : {}),
         ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
+        ...(session.renewable ? { renewable: true as const } : {}),
       })),
     );
 
@@ -883,8 +887,47 @@ export const make = Effect.gen(function* () {
     ...config.devAllowedOrigins,
   ]);
 
+  /** Moves a renewable browser session's deadline out when use finds it a step short. */
+  const renewBrowserSession = Effect.fnUntraced(function* (session: AuthenticatedSession) {
+    if (
+      session.method !== "browser-session-cookie" ||
+      session.renewable !== true ||
+      session.expiresAt === undefined
+    ) {
+      return session;
+    }
+    const now = yield* DateTime.now;
+    const renewed = DateTime.add(now, {
+      milliseconds: Duration.toMillis(RENEWABLE_SESSION_WINDOW),
+    });
+    if (
+      DateTime.distance(session.expiresAt, renewed).pipe(
+        Duration.isLessThan(BROWSER_SESSION_RENEWAL_STEP),
+      )
+    ) {
+      return session;
+    }
+    const current = yield* sessions
+      .extend(session.sessionId, renewed, BROWSER_SESSION_RENEWAL_STEP)
+      .pipe(mapSessionVerificationErrors);
+    // A revoke can land between verification and the update.
+    if (Option.isNone(current)) {
+      return yield* new ServerAuthInvalidCredentialError({
+        diagnostic: "The browser session ended before it could be renewed.",
+      });
+    }
+    return {
+      ...session,
+      expiresAt: current.value,
+      ...(current.value.epochMilliseconds > session.expiresAt.epochMilliseconds
+        ? { renewed: true as const }
+        : {}),
+    };
+  });
+
   const authenticateRequest = (
     request: HttpServerRequest.HttpServerRequest,
+    options?: { readonly renewBrowserCookie?: boolean },
   ): Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError> => {
     const dpopToken = parseDpopToken(request);
     const credential = resolveRequestCredential(request);
@@ -930,13 +973,15 @@ export const make = Effect.gen(function* () {
             }),
           );
         }
-        return Effect.succeed(session);
+        return options?.renewBrowserCookie && isBrowserCookieCredential(credential.source)
+          ? renewBrowserSession(session)
+          : Effect.succeed(session);
       }),
     );
   };
 
   const getSessionState: EnvironmentAuth["Service"]["getSessionState"] = (request) =>
-    authenticateRequest(request).pipe(
+    authenticateRequest(request, { renewBrowserCookie: true }).pipe(
       Effect.map(
         (session) =>
           ({
@@ -1017,6 +1062,11 @@ export const make = Effect.gen(function* () {
     const grant = yield* bootstrapCredentials
       .consume(credential)
       .pipe(Effect.mapError(toBootstrapExchangeError));
+    // Paired browsers renew while used; desktop bootstrap keeps its fixed lifetime.
+    const renewable =
+      grant.method === "one-time-token" &&
+      (grant.subject === PAIRING_LINK_SUBJECT ||
+        grant.subject === INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT);
     const session = yield* issueUnlessOthersRevokedSince(
       revocationsAtStart,
       sessions
@@ -1024,6 +1074,7 @@ export const make = Effect.gen(function* () {
           method: "browser-session-cookie",
           subject: grant.subject,
           scopes: grant.scopes,
+          ...(renewable ? { renewalWindow: RENEWABLE_SESSION_WINDOW } : {}),
           ...(previousSession?.method === "browser-session-cookie"
             ? { replaceSessionId: previousSession.sessionId }
             : {}),
@@ -1581,7 +1632,9 @@ export const make = Effect.gen(function* () {
   const authenticateHttpRequest: EnvironmentAuth["Service"]["authenticateHttpRequest"] = (
     request,
   ) =>
-    authenticateRequest(request).pipe(Effect.withSpan("EnvironmentAuth.authenticateHttpRequest"));
+    authenticateRequest(request, { renewBrowserCookie: true }).pipe(
+      Effect.withSpan("EnvironmentAuth.authenticateHttpRequest"),
+    );
 
   const authenticateWebSocketUpgrade: EnvironmentAuth["Service"]["authenticateWebSocketUpgrade"] =
     Effect.fn("EnvironmentAuth.authenticateWebSocketUpgrade")(function* (request, use) {

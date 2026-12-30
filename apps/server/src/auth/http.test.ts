@@ -7,13 +7,16 @@ import {
   EnvironmentHttpApi,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 import * as Etag from "effect/http/Etag";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
@@ -260,6 +263,115 @@ it.live("checks token-endpoint DPoP proofs without writing replay state", () =>
           expect(badProof.status).toBe(401);
           expect(badProof.headers.get("www-authenticate")).toBe("DPoP");
           expect(written).toEqual([]);
+        }),
+      (environment) => Effect.promise(() => environment.dispose()),
+    );
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("refreshes the browser session cookie when a paired session slides forward", () =>
+  Effect.gen(function* () {
+    const random = yield* SecureRandom.SecureRandom;
+    const testClock = yield* TestClock.make();
+    const unusedSecretStore = ServerSecretStore.ServerSecretStore.of({
+      get: () => Effect.succeedNone,
+      set: () => Effect.void,
+      create: () => Effect.void,
+      getOrCreateRandom: () => Effect.die("Not used by these routes."),
+      remove: () => Effect.void,
+    });
+    const requestContext = Context.make(SecureRandom.SecureRandom, random).pipe(
+      Context.add(ServerSecretStore.ServerSecretStore, unusedSecretStore),
+    );
+    const layerTimedRoutes = layerRoutes.pipe(
+      Layer.provideMerge(Layer.succeed(Clock.Clock, testClock)),
+    );
+    const readCookieExpires = (cookieHeader: string | undefined) => {
+      const match = cookieHeader?.match(/;\s*Expires=([^;]+)/i);
+      return match?.[1] ? Date.parse(match[1]) : null;
+    };
+
+    return yield* Effect.acquireUseRelease(
+      Effect.sync(() => HttpRouter.toWebHandler(layerTimedRoutes, { disableLogger: true })),
+      (environment) =>
+        Effect.gen(function* () {
+          const devResponse = yield* Effect.promise(() =>
+            environment.handler(
+              postJson("/api/auth/browser-session", { credential: DEV_TOKEN }),
+              requestContext,
+            ),
+          );
+          const devCookieHeader =
+            devResponse.headers
+              .getSetCookie()
+              .find((cookie) => cookie.startsWith("t3_dev_session_"))
+              ?.split(";", 1)[0] ?? "";
+          const pairingResponse = yield* Effect.promise(() =>
+            environment.handler(
+              postJson("/api/auth/pairing-token", {}, { cookie: devCookieHeader }),
+              requestContext,
+            ),
+          );
+          expect(pairingResponse.status).toBe(200);
+          const pairing = (yield* Effect.promise(() => pairingResponse.json())) as {
+            credential: string;
+          };
+
+          const pairedResponse = yield* Effect.promise(() =>
+            environment.handler(
+              postJson("/api/auth/browser-session", { credential: pairing.credential }),
+              requestContext,
+            ),
+          );
+          expect(pairedResponse.status).toBe(200);
+          const pairedSetCookie = pairedResponse.headers.getSetCookie()[0];
+          const pairedCookieHeader = pairedSetCookie?.split(";", 1)[0] ?? "";
+          const initialExpiresMs = readCookieExpires(pairedSetCookie);
+          expect(initialExpiresMs).not.toBeNull();
+
+          // Within a day, authenticated API calls do not rewrite Set-Cookie.
+          yield* testClock.adjust(Duration.hours(12));
+          const sameDayApi = yield* Effect.promise(() =>
+            environment.handler(
+              postJson("/api/auth/pairing-token", {}, { cookie: pairedCookieHeader }),
+              requestContext,
+            ),
+          );
+          expect(sameDayApi.status).toBe(200);
+          expect(sameDayApi.headers.getSetCookie()).toEqual([]);
+
+          // After 20 days, an authenticated API call slides the session and refreshes the cookie.
+          yield* testClock.adjust(Duration.hours(468));
+          const renewedApi = yield* Effect.promise(() =>
+            environment.handler(
+              postJson("/api/auth/pairing-token", {}, { cookie: pairedCookieHeader }),
+              requestContext,
+            ),
+          );
+          expect(renewedApi.status).toBe(200);
+          const renewedApiCookie = renewedApi.headers.getSetCookie()[0];
+          const renewedApiExpiresMs = readCookieExpires(renewedApiCookie);
+          expect(renewedApiExpiresMs).toBeGreaterThan(initialExpiresMs! + 19 * 86_400_000);
+          expect(renewedApi.headers.get("cache-control")).toBe("no-store");
+
+          // After 20 more days (day 40, past original 30-day exp), /api/auth/session renews again.
+          yield* testClock.adjust(Duration.days(20));
+          const sessionResponse = yield* Effect.promise(() =>
+            environment.handler(
+              new Request("http://127.0.0.1/api/auth/session", {
+                headers: { cookie: pairedCookieHeader },
+              }),
+              requestContext,
+            ),
+          );
+          expect(sessionResponse.status).toBe(200);
+          expect(yield* Effect.promise(() => sessionResponse.json())).toMatchObject({
+            authenticated: true,
+          });
+          const refreshedSessionCookie = sessionResponse.headers.getSetCookie()[0];
+          const refreshedExpiresMs = readCookieExpires(refreshedSessionCookie);
+          expect(refreshedExpiresMs).toBeGreaterThan(renewedApiExpiresMs! + 19 * 86_400_000);
+          expect(sessionResponse.headers.get("cache-control")).toBe("no-store");
         }),
       (environment) => Effect.promise(() => environment.dispose()),
     );

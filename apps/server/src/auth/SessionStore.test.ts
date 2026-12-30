@@ -619,6 +619,47 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
     }).pipe(Effect.provide(Layer.merge(layerSessionStore(), TestClock.layer()))),
   );
 
+  it.effect(
+    "verifies an extended renewable browser session past its original token expiry and keeps sockets alive",
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionStore.SessionStore;
+        const issued = yield* sessions.issue({
+          subject: "one-time-token",
+          method: "browser-session-cookie",
+          renewalWindow: Duration.days(30),
+        });
+        const invalidated = yield* Deferred.make<void>();
+        const watcher = yield* sessions
+          .awaitInvalidation(issued.sessionId)
+          .pipe(
+            Effect.andThen(Deferred.succeed(invalidated, undefined)),
+            Effect.forkScoped({ startImmediately: true }),
+          );
+
+        yield* TestClock.adjust(Duration.days(20));
+        const moved = DateTime.toUtc(DateTime.add(yield* DateTime.now, { days: 30 }));
+        expect(
+          Option.isSome(yield* sessions.extend(issued.sessionId, moved, Duration.days(1))),
+        ).toBe(true);
+
+        // Day 40: past the signed token's original 30-day exp, within the extended row deadline.
+        yield* TestClock.adjust(Duration.days(20));
+        const verified = yield* sessions.verify(issued.token);
+        expect(verified.sessionId).toBe(issued.sessionId);
+        expect(verified.renewable).toBe(true);
+        expect(verified.expiresAt?.epochMilliseconds).toBe(moved.epochMilliseconds);
+        expect(yield* Deferred.isDone(invalidated)).toBe(false);
+
+        // Day 50: hits the extended deadline; both verification and live sockets end.
+        yield* TestClock.adjust(Duration.days(10));
+        expect((yield* Effect.flip(sessions.verify(issued.token)))._tag).toBe(
+          "SessionTokenExpiredError",
+        );
+        yield* Fiber.join(watcher);
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerSessionStore(), TestClock.layer()))),
+  );
+
   it.effect("lists active sessions, tracks connectivity, and revokes other sessions", () =>
     Effect.gen(function* () {
       const sessions = yield* SessionStore.SessionStore;

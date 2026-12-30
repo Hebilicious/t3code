@@ -254,6 +254,7 @@ export const layerAuthenticatedAuth = Layer.effect(
   EnvironmentAuthenticatedAuth,
   Effect.gen(function* () {
     const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+    const sessions = yield* SessionStore.SessionStore;
     return (httpEffect) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
@@ -270,6 +271,22 @@ export const layerAuthenticatedAuth = Layer.effect(
           ),
         );
         const endTime = yield* Clock.currentTimeNanos;
+        if (session.renewed && session.expiresAt) {
+          const credential = EnvironmentAuth.selectRequestCredential(
+            request,
+            sessions.cookieName,
+            sessions.legacyCookieName,
+          );
+          if (credential && EnvironmentAuth.isBrowserCookieCredential(credential.source)) {
+            yield* appendSessionCookie(
+              request,
+              sessions.cookieName,
+              credential.token,
+              session.expiresAt,
+            );
+            yield* appendCredentialResponseHeaders;
+          }
+        }
         const handler = httpEffect.pipe(
           Effect.provideService(EnvironmentAuthenticatedPrincipal, {
             ...session,
@@ -304,7 +321,7 @@ export const layer = HttpApiBuilder.group(
               sessions.legacyCookieName,
             );
             if (
-              credential?.source === "legacy-cookie" &&
+              (credential?.source === "cookie" || credential?.source === "legacy-cookie") &&
               result.authenticated &&
               result.sessionMethod === "browser-session-cookie" &&
               result.expiresAt

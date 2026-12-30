@@ -65,6 +65,8 @@ export interface VerifiedSession {
   readonly runtimeModeCeiling?: RuntimeMode;
   /** An MCP client that is another T3 Code environment's peer link. */
   readonly peerLink?: true;
+  /** A session issued with sliding renewal. */
+  readonly renewable?: true;
 }
 
 export interface VerifiedWebSocketTicket extends VerifiedSession {
@@ -882,9 +884,10 @@ const make = Effect.gen(function* () {
           expirationClaim: claims.exp,
         });
       }
-      // A peer link's session renews while it is used and its token is never
-      // reissued, so the session row holds its deadline, not the token.
-      const rowHoldsDeadline = claims.plk === 1;
+      // Peer links and renewable browser sessions renew while used and their
+      // tokens are never reissued, so the session row holds the deadline.
+      const rowHoldsDeadline =
+        claims.plk === 1 || (claims.method === "browser-session-cookie" && claims.rnw === 1);
       if (!rowHoldsDeadline && claims.exp <= observedAt.epochMilliseconds) {
         return yield* new SessionTokenExpiredError({
           sessionId: claims.sid,
@@ -931,6 +934,7 @@ const make = Effect.gen(function* () {
         ...(claims.jkt ? { proofKeyThumbprint: claims.jkt } : {}),
         ...(claims.rtc ? { runtimeModeCeiling: claims.rtc } : {}),
         ...(claims.plk === 1 ? { peerLink: true as const } : {}),
+        ...(claims.rnw === 1 ? { renewable: true as const } : {}),
       } satisfies VerifiedSession;
     },
   );
